@@ -339,16 +339,29 @@ export default function (pi: ExtensionAPI) {
     subscriptions: [],
   };
 
+  // Pi unsubscribes every pi.events.on() handler of a runtime when /reload
+  // invalidates it, so handlers registered by a previous runtime cannot be
+  // carried across a reload. The dispatchers (and any events buffered in them)
+  // are what the bridge preserves; each runtime attaches its own subscriptions.
+  // Releasing the inherited ones first is idempotent and also prevents double
+  // delivery on a Pi version that leaves them active.
   function subscribeActivityBus(): void {
+    for (const unsubscribe of activityBus.subscriptions.splice(0)) {
+      try { unsubscribe(); } catch { /* already released with the old runtime */ }
+    }
     for (const channel of ACTIVITY_CHANNELS) {
       activityBus.subscriptions.push(pi.events.on(channel, (event: any) =>
         activityBus.activity.publish({ channel, event }),
       ));
     }
     for (const channel of STATUS_RESPONSE_CHANNELS) {
-      const dispatcher = new ReloadDispatcher<any>();
-      activityBus.responses.set(channel, dispatcher);
-      activityBus.subscriptions.push(pi.events.on(channel, (event: any) => dispatcher.publish(event)));
+      let dispatcher = activityBus.responses.get(channel);
+      if (!dispatcher) {
+        dispatcher = new ReloadDispatcher<any>();
+        activityBus.responses.set(channel, dispatcher);
+      }
+      const target = dispatcher;
+      activityBus.subscriptions.push(pi.events.on(channel, (event: any) => target.publish(event)));
     }
   }
 
@@ -434,10 +447,8 @@ export default function (pi: ExtensionAPI) {
     for (const unsubscribe of bus.subscriptions.splice(0)) unsubscribe();
   }
 
-  if (!bridgedActivityBus) {
-    subscribeActivityBus();
-    bindActivityBus();
-  }
+  subscribeActivityBus();
+  if (!bridgedActivityBus) bindActivityBus();
   if (!bridgedActivityReports) activityReports.bind(sendActivityStatus);
 
   async function discardReloadBridge(preserved: ReloadBridge): Promise<void> {

@@ -74,13 +74,35 @@ import { loadEffectiveConfig } from "../config.js";
 
 type EventHandler = (event: any, ctx?: any) => Promise<unknown>;
 
-function createHarness(extension: typeof registerExtension = registerExtension) {
+/**
+ * Models Pi's per-runtime event API: handlers registered through pi.events.on
+ * are removed when the runtime is invalidated by /reload.
+ */
+function createInvalidatableEvents() {
+  const unsubscribers = new Set<() => void>();
+  return {
+    api: {
+      on: (channel: string, handler: (event: any) => unknown) => {
+        const unsubscribe = sharedEventBus.on(channel, handler);
+        unsubscribers.add(unsubscribe);
+        return () => { unsubscribers.delete(unsubscribe); unsubscribe(); };
+      },
+      emit: (channel: string, data: unknown) => sharedEventBus.emit(channel, data),
+    },
+    invalidate: () => {
+      for (const unsubscribe of [...unsubscribers]) unsubscribe();
+      unsubscribers.clear();
+    },
+  };
+}
+
+function createHarness(extension: typeof registerExtension = registerExtension, events: unknown = sharedEventBus) {
   const handlers = new Map<string, EventHandler>();
   const tools = new Map<string, any>();
   let commandHandler: ((args: string, ctx: any) => Promise<void>) | undefined;
   let commandName: string | undefined;
   const pi = {
-    events: sharedEventBus,
+    events,
     on: vi.fn((name: string, handler: EventHandler) => {
       handlers.set(name, handler);
     }),
@@ -147,6 +169,11 @@ beforeEach(() => {
 afterEach(() => {
   sharedEventBus.clear();
   Reflect.deleteProperty(globalThis, Symbol.for("pi-discord-remote.reload-bridge"));
+  // Drop queued one-shot config results so a test that did not consume its own
+  // cannot change which config a later test connects with.
+  vi.mocked(loadEffectiveConfig).mockReset();
+  // Return to the original sender; a test that blocked sends must not leak that.
+  discord.channel.send.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -898,6 +925,62 @@ describe("config refresh on reload", () => {
     const { client, second } = await reloadInto(new Error("disk unavailable"), "failure");
     emitFrom(client, "user-1", "hello");
     await vi.waitFor(() => expect(second.pi.sendUserMessage).toHaveBeenCalledWith("[Original (<@user-1>)]: hello"));
+    await second.emit("session_shutdown", { reason: "quit" });
+  });
+});
+
+describe("event subscriptions across a real Pi reload", () => {
+  it("re-subscribes in the new runtime because Pi unsubscribes the old runtime's handlers", async () => {
+    const jobs = [{ id: "job-1", name: "Long job", status: "running" }];
+    sharedEventBus.on("pi-background-jobs:request:v1", (request: any) => {
+      sharedEventBus.emit("pi-background-jobs:response:v1", {
+        schema_version: "pi-background-jobs.extension-response.v1",
+        request_id: request.request_id,
+        operation: "status",
+        ok: true,
+        result: { tasks: jobs },
+      });
+    });
+    sharedEventBus.on("pi-watch:request:v1", (request: any) => {
+      sharedEventBus.emit("pi-watch:response:v1", {
+        schema_version: "pi-watch.extension-response.v1",
+        request_id: request.request_id,
+        operation: "status",
+        ok: true,
+        result: { watches: [{ id: "watch-1", name: "Long watch", mode: "poll", status: "running", every_seconds: 60 }] },
+      });
+    });
+    const echoConfig = { token: "test-token", guildId: "guild-1", echo: true };
+    vi.mocked(loadEffectiveConfig).mockResolvedValueOnce(echoConfig).mockResolvedValueOnce(echoConfig);
+
+    const firstEvents = createInvalidatableEvents();
+    const first = createHarness(registerExtension, firstEvents.api);
+    await first.start(makeAutoStartContext());
+    await first.emit("session_shutdown", { reason: "reload" });
+    firstEvents.invalidate(); // Pi tears down the old runtime's bus handlers here.
+
+    const reloadSpecifier = "../index.js?real-reload-event-subscriptions";
+    const freshExtension = (await import(reloadSpecifier)).default;
+    const secondEvents = createInvalidatableEvents();
+    const second = createHarness(freshExtension, secondEvents.api);
+    await second.emit("session_start", { reason: "reload" }, makeAutoStartContext());
+
+    discord.channel.send.mockClear();
+    await second.emit("agent_start");
+    await second.emit("agent_end");
+    await vi.waitFor(() => {
+      const texts = discord.channel.send.mock.calls.map(([text]) => text as string);
+      const running = texts.find((text) => text.startsWith("Running -"));
+      expect(running, JSON.stringify(texts)).toBeDefined();
+      expect(running).toContain("🧵 (New) Long job");
+      expect(running).toContain("👀 (New) Long watch");
+    });
+
+    sharedEventBus.emit("pi-background-tasks:terminal:v1", {
+      schema_version: "pi-background-tasks.extension-terminal.v1",
+      task: { id: "job-1", name: "Long job", status: "completed" },
+    });
+    await vi.waitFor(() => expect(discord.channel.send).toHaveBeenCalledWith("✅ Finished: Long job"));
     await second.emit("session_shutdown", { reason: "quit" });
   });
 });
