@@ -151,10 +151,10 @@ afterEach(() => {
 });
 
 describe("Discord client reload handoff", () => {
-  it("registers only the concise discord command", () => {
+  it("registers the concise discord command plus the internal reload target", () => {
     const harness = createHarness();
     expect(harness.commandName()).toBe("discord");
-    expect(harness.pi.registerCommand).toHaveBeenCalledOnce();
+    expect(harness.pi.registerCommand.mock.calls.map(([name]) => name).sort()).toEqual(["discord", "discord-reload"]);
     expect(harness.pi.registerCommand).not.toHaveBeenCalledWith("pi-discord-remote", expect.anything());
   });
 

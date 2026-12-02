@@ -56,6 +56,8 @@ import {
 import { colorStatus } from "./status-color.js";
 import { detectImageMediaType, formatByteSize } from "./image-metadata.js";
 import { ReloadDispatcher } from "./reload-dispatcher.js";
+import { CONTROL_COMMANDS, isControlMessage, runControlMessage } from "./control-commands.js";
+import type { ControlEnv } from "./control-commands.js";
 
 // ─── Reconnection constants ──────────────────────────────────────────────────
 const RECONNECT_BASE_DELAY_MS = 2_000;
@@ -190,6 +192,12 @@ export default function (pi: ExtensionAPI) {
   const runtime: RuntimeState = { activeChannelId: null, sessionChannelName: null };
 
   let agentBusy = false;
+  // Latest Pi context for control commands (!status, !model, !!). Refreshed by
+  // session_start and every agent event; a reload creates a fresh runtime that
+  // captures its own, so a stale one is never used across a reload.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let controlCtx: any = null;
+  let reloadPending = false;
   let pendingReplyChannelId: string | null = null;
   let pendingReplyUserId: string | null = null;
   let postedThinkingNotice = false;
@@ -892,7 +900,8 @@ export default function (pi: ExtensionAPI) {
   // ── Mirror assistant output ───────────────────────────────────────────────
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  pi.on("agent_start", async (_event: any) => {
+  pi.on("agent_start", async (_event: any, ctx: any) => {
+    if (ctx) controlCtx = ctx;
     agentBusy = true;
     stopDiscordTyping();
     postedThinkingNotice = false;
@@ -1098,6 +1107,10 @@ export default function (pi: ExtensionAPI) {
         runtime.activeChannelId ?? mirrorTargetChannelId() ?? undefined,
       );
     }
+    if (reloadPending) {
+      reloadPending = false;
+      requestDiscordReload();
+    }
   });
 
   // ── Compaction lifecycle notifications ────────────────────────────────
@@ -1153,6 +1166,7 @@ export default function (pi: ExtensionAPI) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   pi.on("session_start", async (event: any, ctx: any) => {
     lifecycleEpoch++;
+    controlCtx = ctx ?? null;
     connectNotify = (msg, level) => ctx.ui.notify(msg, level);
     connectSetStatus = (key, val) => ctx.ui.setStatus(key, val);
     activeSessionId = ctx.sessionManager?.getSessionId?.() ?? null;
@@ -1207,6 +1221,11 @@ export default function (pi: ExtensionAPI) {
               scheduleReconnect();
             }
           }, RELOAD_LIVENESS_GRACE_MS);
+        }
+        const ack = Reflect.get(globalThis, RELOAD_ACK_KEY) as { sessionId: string | null; channelId: string } | undefined;
+        Reflect.deleteProperty(globalThis, RELOAD_ACK_KEY);
+        if (ack && ack.sessionId === activeSessionId && ack.channelId === runtime.activeChannelId) {
+          await sendToActiveChannel("✅ Reloaded.", ack.channelId);
         }
         return;
       }
@@ -1398,6 +1417,68 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
+  // ── Control commands (!status, !model, !!, …) ────────────────────────────
+
+  const RELOAD_ACK_KEY = Symbol.for("pi-discord-remote.reload-ack");
+
+  /** Dispatches the internal command that calls ctx.reload(), which only command handlers may do. */
+  function requestDiscordReload(): void {
+    if (runtime.activeChannelId) {
+      Reflect.set(globalThis, RELOAD_ACK_KEY, {
+        sessionId: activeSessionId,
+        channelId: runtime.activeChannelId,
+      });
+    }
+    pi.sendUserMessage("/discord-reload", { expandPromptTemplates: true });
+  }
+
+  function buildControlEnv(): ControlEnv {
+    const ctx = controlCtx;
+    if (!ctx) throw new Error("the session is not ready yet; try again in a moment");
+    return {
+      isBusy: () => agentBusy,
+      statusLines: () => [
+        `**Model:** ${ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "none selected"}`,
+        `**Thinking:** ${pi.getThinkingLevel()}`,
+        `**State:** ${agentBusy ? "busy" : "idle"}${reloadPending ? " (reload queued)" : ""}`,
+        `**Session:** ${activeSessionId ?? "unknown"}`,
+        `**Directory:** ${ctx.cwd}`,
+      ],
+      currentModel: () => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
+      availableModels: () =>
+        (ctx.modelRegistry.getAvailable() as Array<{ provider: string; id: string; name?: string }>).map((m) => ({
+          ref: `${m.provider}/${m.id}`,
+          provider: m.provider,
+          id: m.id,
+          name: m.name,
+        })),
+      setModel: async (m) => {
+        const found = ctx.modelRegistry.find(m.provider, m.id);
+        if (!found) throw new Error(`model ${m.ref} is no longer available`);
+        return pi.setModel(found);
+      },
+      currentThinking: () => pi.getThinkingLevel(),
+      setThinking: (level) => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        pi.setThinkingLevel(level as any);
+        return pi.getThinkingLevel();
+      },
+      requestReload: () => {
+        if (agentBusy) {
+          reloadPending = true;
+          return "queued";
+        }
+        requestDiscordReload();
+        return "now";
+      },
+      interrupt: () => {
+        if (!agentBusy) return false;
+        ctx.abort();
+        return true;
+      },
+    };
+  }
+
   function buildMessageHandler() {
     return async (message: Message) => {
       if (!activeConfig) return;
@@ -1409,6 +1490,19 @@ export default function (pi: ExtensionAPI) {
         !activeConfig.allowedUserIds.includes(message.author.id)
       ) {
         await message.reply("❌ Your user ID is not on the allow-list.").catch(() => {});
+        return;
+      }
+
+      // Control messages (leading "!") are handled here and never reach the
+      // model — including unknown ones, which get an error instead.
+      if (isControlMessage(message.content)) {
+        let reply: string;
+        try {
+          reply = await runControlMessage(message.content, buildControlEnv(), CONTROL_COMMANDS);
+        } catch (error) {
+          reply = `❌ Control command failed: ${error instanceof Error ? error.message : String(error)}`;
+        }
+        await message.reply({ content: reply, allowedMentions: { parse: [] } }).catch(() => {});
         return;
       }
 
@@ -1879,6 +1973,22 @@ export default function (pi: ExtensionAPI) {
   });
 
   // ── Command ───────────────────────────────────────────────────────────────
+
+  // Internal target of Discord's !reload. Only command handlers can call
+  // ctx.reload(), so the bridge dispatches this via sendUserMessage.
+  pi.registerCommand("discord-reload", {
+    description: "Reload Pi (used by Discord !reload)",
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    handler: async (_args: any, ctx: any) => {
+      try {
+        await ctx.reload();
+      } catch (error) {
+        Reflect.deleteProperty(globalThis, RELOAD_ACK_KEY);
+        throw error;
+      }
+      return;
+    },
+  });
 
   pi.registerCommand("discord", {
     description: "Control this Pi session from Discord (creates a new channel per session)",

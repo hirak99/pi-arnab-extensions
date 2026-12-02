@@ -135,6 +135,33 @@ The Discord footer status always uses standard padded terminal text. Its
 presence indicates that the integration is active, without attention colors for
 connection or error states.
 
+### Control commands
+
+A Discord message whose first character is `!` is handled by the bridge and
+**never reaches the model**. Anything else is an ordinary prompt. Unmatched
+`!…` messages get an error reply instead of being forwarded. Control messages
+use the same `allowedUserIds` check as prompts and work while the agent is busy.
+
+| Command | Behavior |
+|---|---|
+| `!help` | Lists the commands (generated from the command registry) |
+| `!status` | Model, thinking level, idle/busy, session, working directory |
+| `!model` | Show the current model |
+| `!model list [filter]` | List available models |
+| `!model <name>` | Switch this session's model by exact `provider/id`, exact id, or unique partial match; ambiguous matches are listed, not guessed |
+| `!thinking [level]` | Show or set the thinking level (`off`…`max`; reports clamping) |
+| `!reload` | Reload now when idle; when busy, queue the reload until the agent settles |
+| `!!` | Interrupt the running turn |
+
+`!model` and `!thinking <level>` change the current session only (never the
+default for new sessions) and are refused while the agent is busy; send `!!`
+first. `!reload` posts `✅ Reloaded.` once the new runtime has adopted the
+connection. The reload goes through an internal `/discord-reload` command,
+because only command handlers may call `ctx.reload()`.
+
+New commands are added to `CONTROL_COMMANDS` in `extensions/control-commands.ts`
+and appear in `!help` automatically.
+
 ### Interruptions
 
 When `agent_settled` reports `aborted: true`, the persistent session channel
