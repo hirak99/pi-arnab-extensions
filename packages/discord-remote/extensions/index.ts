@@ -42,6 +42,7 @@ import {
   CONFIG_FILE,
   defaultConfigTemplate,
 } from "./config.js";
+import { refreshLiveConfig } from "./config.js";
 import type { Config } from "./config.js";
 import {
   makeChannelName,
@@ -1176,6 +1177,18 @@ export default function (pi: ExtensionAPI) {
       if (preserved && preserved.sessionId === activeSessionId && preserved.root === activeRoot) {
         client = preserved.client;
         activeConfig = preserved.config;
+        // Pick up edits to live settings (displayNames, allowedUserIds, echo,
+        // steer, reactions) made since the session connected. Connection
+        // identity is kept; a failed or stale re-read keeps the old config.
+        try {
+          const reloadEpoch = lifecycleEpoch;
+          const fresh = await loadEffectiveConfig(activeRoot ?? undefined);
+          if (fresh && reloadEpoch === lifecycleEpoch && activeConfig) {
+            activeConfig = refreshLiveConfig(activeConfig, fresh);
+          }
+        } catch (error) {
+          console.error("[pi-discord-remote] Config refresh on reload failed; keeping previous settings:", error);
+        }
         gateway = preserved.gateway;
         runtime.activeChannelId = preserved.activeChannelId;
         runtime.sessionChannelName = preserved.sessionChannelName;

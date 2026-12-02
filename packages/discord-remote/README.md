@@ -236,6 +236,16 @@ that plugin's items without affecting other activity or any other Discord
 feature. The entire snapshot is omitted
 only when there are no subagents, background jobs, or watches to display.
 
+### Config changes on `/reload`
+
+`/reload` keeps the existing Discord connection and re-reads the config files,
+applying the live settings: `displayNames`, `allowedUserIds`, `echo`, `steer`,
+`reactions`, and `autoStart`. A setting removed from the file is cleared.
+Connection identity (`token`, `guildId`, `categoryId`, `channelId`,
+`channelName`, `staticChannel`) stays as it was when the session connected;
+changing those requires `/discord stop` and `/discord start`. If the config
+cannot be re-read, the previous settings stay in effect.
+
 ### Auto-start (per-project opt-in)
 
 By default nothing connects until you run `/discord start`. A

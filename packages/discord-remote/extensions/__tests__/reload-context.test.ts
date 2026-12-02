@@ -54,7 +54,8 @@ vi.mock("discord.js", async () => {
   };
 });
 
-vi.mock("../config.js", () => ({
+vi.mock("../config.js", async (importOriginal) => ({
+  refreshLiveConfig: (await importOriginal<typeof import("../config.js")>()).refreshLiveConfig,
   loadConfig: vi.fn(),
   loadEffectiveConfig: vi.fn(async () => ({
     token: "test-token",
@@ -349,11 +350,9 @@ describe("Discord client reload handoff", () => {
   });
 
   it("preserves an accepted prompt route and echo suppression across pre-agent reload", async () => {
-    vi.mocked(loadEffectiveConfig).mockResolvedValueOnce({
-      token: "test-token",
-      guildId: "guild-1",
-      echo: true,
-    });
+    // The on-disk config is unchanged across the reload, so both loads see echo.
+    const echoConfig = { token: "test-token", guildId: "guild-1", echo: true };
+    vi.mocked(loadEffectiveConfig).mockResolvedValueOnce(echoConfig).mockResolvedValueOnce(echoConfig);
     const first = createHarness();
     await first.start(makeAutoStartContext());
     const client = discord.instances[discord.instances.length - 1];
@@ -491,7 +490,8 @@ describe("Discord client reload handoff", () => {
       });
     });
     const first = createHarness();
-    vi.mocked(loadEffectiveConfig).mockResolvedValueOnce({ token: "test-token", guildId: "guild-1", echo: true });
+    const echoConfig = { token: "test-token", guildId: "guild-1", echo: true };
+    vi.mocked(loadEffectiveConfig).mockResolvedValueOnce(echoConfig).mockResolvedValueOnce(echoConfig);
     await first.start(makeAutoStartContext());
     sharedEventBus.emit("subagents:ready", {});
     sharedEventBus.emit("subagents:started", { id: "agent-a", description: "Persistent agent" });
@@ -831,5 +831,73 @@ describe("Discord image TUI metadata", () => {
     } finally {
       await harness.emit("session_shutdown", { reason: "quit" });
     }
+  });
+});
+
+describe("config refresh on reload", () => {
+  async function reloadInto(configAfter: unknown, label: string) {
+    const first = createHarness();
+    await first.start(makeAutoStartContext());
+    const client = discord.instances[discord.instances.length - 1];
+    await first.emit("session_shutdown", { reason: "reload" });
+    if (configAfter instanceof Error) vi.mocked(loadEffectiveConfig).mockRejectedValueOnce(configAfter);
+    else vi.mocked(loadEffectiveConfig).mockResolvedValueOnce(configAfter as any);
+    const specifier = `../index.js?config-refresh-${label}`;
+    const second = createHarness((await import(specifier)).default);
+    await second.emit("session_start", { reason: "reload" }, makeAutoStartContext());
+    return { client, second };
+  }
+
+  function emitFrom(client: any, id: string, content: string) {
+    client.emit("messageCreate", {
+      author: { bot: false, id, username: "tester" },
+      member: null,
+      channelId: "channel-1",
+      content,
+      react: vi.fn(async () => {}),
+      reply: vi.fn(async () => {}),
+    });
+  }
+
+  it("applies edited display names and allow-list to the adopted connection", async () => {
+    vi.mocked(loadEffectiveConfig).mockResolvedValueOnce({
+      token: "test-token",
+      guildId: "guild-1",
+      displayNames: { "user-1": null },
+    });
+    const { client, second } = await reloadInto({
+      token: "test-token",
+      guildId: "guild-1",
+      displayNames: { "user-1": "Arnab" },
+    }, "display-names");
+    emitFrom(client, "user-1", "after reload");
+    await vi.waitFor(() => expect(second.pi.sendUserMessage).toHaveBeenCalledWith("[Arnab (<@user-1>)]: after reload"));
+    await second.emit("session_shutdown", { reason: "quit" });
+  });
+
+  it("keeps connection identity from the connected session even if the file changed", async () => {
+    const { client, second } = await reloadInto({
+      token: "different-token",
+      guildId: "different-guild",
+      steer: true,
+    }, "identity");
+    // The adopted client is untouched and still serves the same channel.
+    expect(client.destroy).not.toHaveBeenCalled();
+    emitFrom(client, "user-1", "still routed");
+    await vi.waitFor(() => expect(second.pi.sendUserMessage).toHaveBeenCalledWith("[<@user-1>]: still routed"));
+    await second.emit("session_shutdown", { reason: "quit" });
+  });
+
+  it("falls back to the previous settings when the re-read fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(loadEffectiveConfig).mockResolvedValueOnce({
+      token: "test-token",
+      guildId: "guild-1",
+      displayNames: { "user-1": "Original" },
+    });
+    const { client, second } = await reloadInto(new Error("disk unavailable"), "failure");
+    emitFrom(client, "user-1", "hello");
+    await vi.waitFor(() => expect(second.pi.sendUserMessage).toHaveBeenCalledWith("[Original (<@user-1>)]: hello"));
+    await second.emit("session_shutdown", { reason: "quit" });
   });
 });

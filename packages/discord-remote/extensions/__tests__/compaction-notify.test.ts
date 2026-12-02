@@ -48,7 +48,8 @@ vi.mock("discord.js", async () => {
   };
 });
 
-vi.mock("../config.js", () => ({
+vi.mock("../config.js", async (importOriginal) => ({
+  refreshLiveConfig: (await importOriginal<typeof import("../config.js")>()).refreshLiveConfig,
   loadConfig: vi.fn(),
   loadEffectiveConfig: vi.fn(async () => ({
     token: "test-token",

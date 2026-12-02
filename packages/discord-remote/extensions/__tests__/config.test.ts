@@ -373,3 +373,42 @@ describe("loadChannelBindings + saveChannelBinding", () => {
     expect(Object.keys(after).length).toBeGreaterThanOrEqual(Object.keys(before).length);
   });
 });
+
+describe("refreshLiveConfig", () => {
+  it("refreshes live settings, clears removed ones, and keeps connection identity", async () => {
+    const { refreshLiveConfig } = await import("../config.js");
+    const connected = {
+      token: "connected-token",
+      guildId: "connected-guild",
+      categoryId: "cat",
+      channelName: "pinned",
+      staticChannel: true,
+      allowedUserIds: ["a"],
+      displayNames: { me: null },
+      echo: false,
+      steer: false,
+    };
+    const fresh = {
+      token: "other-token",
+      guildId: "other-guild",
+      categoryId: "other-cat",
+      channelName: "other",
+      staticChannel: false,
+      displayNames: { me: "Arnab" },
+      echo: true,
+      reactions: false,
+    };
+    expect(refreshLiveConfig(connected, fresh)).toEqual({
+      token: "connected-token",
+      guildId: "connected-guild",
+      categoryId: "cat",
+      channelName: "pinned",
+      staticChannel: true,
+      displayNames: { me: "Arnab" },
+      echo: true,
+      reactions: false,
+    });
+    // Input is not mutated.
+    expect(connected.allowedUserIds).toEqual(["a"]);
+  });
+});

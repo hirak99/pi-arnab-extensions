@@ -138,6 +138,27 @@ export async function loadEffectiveConfig(cwd: string | undefined): Promise<Conf
   }
 }
 
+/** Settings that take effect on a live connection and may be refreshed on /reload. */
+const LIVE_CONFIG_KEYS = ["allowedUserIds", "reactions", "displayNames", "echo", "steer", "autoStart"] as const;
+
+/**
+ * Applies a freshly loaded config to an already-connected session. Only live
+ * behavior settings are refreshed (a key absent from the fresh config is
+ * cleared, so removing an allow-list takes effect). Connection identity —
+ * token, guild, category, channel, and channel naming — stays as it was when
+ * the session connected, because the logged-in client and its channel are
+ * already bound to it.
+ */
+export function refreshLiveConfig(connected: Config, fresh: Config): Config {
+  const next: Config = { ...connected };
+  const target = next as unknown as Record<string, unknown>;
+  for (const key of LIVE_CONFIG_KEYS) {
+    if (fresh[key] === undefined) delete target[key];
+    else target[key] = fresh[key];
+  }
+  return next;
+}
+
 export async function saveConfig(cfg: Config): Promise<void> {
   await mkdir(CONFIG_DIR, { recursive: true });
   await writeFile(CONFIG_FILE, JSON.stringify(cfg, null, 2) + "\n");
