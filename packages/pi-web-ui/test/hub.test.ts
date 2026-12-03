@@ -827,3 +827,33 @@ test("an agent whose own turn is idle but has running subagents is waiting, not 
 		await fx.cleanup();
 	}
 });
+
+test("status item lists from a bridge are bounded and cleaned before they reach browsers", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const bridge = await openBridge(fx);
+		const many = Array.from({ length: 30 }, (_, i) => ({ name: `job ${i}`, tokens: -5, startedAt: "soon", depth: "deep" }));
+		bridge.send({
+			type: "status",
+			status: { jobs: 30, jobItems: [...many, { name: 7 }, null] as never, subagentItems: [{ name: "x".repeat(500), detail: "d".repeat(500), tokens: 12, depth: 99 }] },
+		} satisfies BridgeToHub);
+		const m = await arnab.waitFor((x): x is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(x) && (agentOf(x)?.jobItems?.length ?? 0) > 0);
+		const agent = agentOf(m);
+		assert.equal(agent?.jobs, 30);
+		assert.equal(agent?.jobItems?.length, 10);
+		// Invalid numbers are dropped rather than passed on.
+		assert.deepEqual(agent?.jobItems?.[0], { name: "job 0" });
+		assert.equal(agent?.subagentItems?.[0]?.name.length, 120);
+		assert.equal(agent?.subagentItems?.[0]?.detail?.length, 80);
+		assert.equal(agent?.subagentItems?.[0]?.depth, 20);
+		assert.equal(agent?.subagentItems?.[0]?.tokens, 12);
+		// An empty list clears the previous one.
+		bridge.send({ type: "status", status: { jobs: 0, jobItems: [] } } satisfies BridgeToHub);
+		await arnab.waitFor((x): x is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(x) && agentOf(x)?.jobs === 0 && agentOf(x)?.jobItems === undefined);
+		arnab.close();
+		bridge.close();
+	} finally {
+		await fx.cleanup();
+	}
+});

@@ -12,7 +12,8 @@ import type { ControlEnv } from "pi-discord-remote/extensions/control-commands.t
 
 import { webUiDir, webUiPaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
-import type { AgentStatus, PromptFromWeb } from "../protocol.ts";
+import { STATUS_ITEMS_MAX } from "../protocol.ts";
+import type { AgentStatus, PromptFromWeb, StatusItem } from "../protocol.ts";
 import { BridgeClient } from "./client.ts";
 import { renderCallText, renderResultText } from "./render.ts";
 import type { Style, WebTool } from "./render.ts";
@@ -27,6 +28,7 @@ const WATCH_RESPONSE_CHANNEL = "pi-watch:response:v1";
 const WATCH_REQUEST_SCHEMA = "pi-watch.extension-request.v1";
 const WATCH_RESPONSE_SCHEMA = "pi-watch.extension-response.v1";
 const STATUS_TIMEOUT_MS = 500;
+const TOKEN_PUSH_MS = 2000;
 const RELOAD_ACK_KEY = Symbol.for("pi-web-ui.reload-ack");
 /**
  * One bridge per process. Pi subagents run as child sessions in the same process
@@ -54,7 +56,11 @@ export default function piWebUi(pi: ExtensionAPI): void {
 	let activity: string | null = null;
 	let jobs = 0;
 	let watches = 0;
-	const subagents = new Set<string>();
+	let jobItems: StatusItem[] = [];
+	let watchItems: StatusItem[] = [];
+	/** Running subagents by id, with what the status lists show. */
+	const subagents = new Map<string, { name: string; type: string; startedAt: number; depth: number; tokens: number }>();
+	let tokenPushTimer: NodeJS.Timeout | undefined;
 	let reloadPending = false;
 	let epoch = 0;
 	/** Texts we injected from the web, so message_end does not echo them back as terminal input. */
@@ -94,8 +100,21 @@ export default function piWebUi(pi: ExtensionAPI): void {
 			jobs,
 			watches,
 			subagents: subagents.size,
+			jobItems,
+			watchItems,
+			subagentItems: subagentItems(),
 		};
 	}
+
+	/** Oldest first, capped; the count in `subagents` covers any that do not fit. */
+	function subagentItems(): StatusItem[] {
+		return [...subagents.values()]
+			.sort((a, b) => a.startedAt - b.startedAt)
+			.slice(0, STATUS_ITEMS_MAX)
+			.map((agent) => ({ name: agent.name, detail: agent.type, startedAt: agent.startedAt, depth: agent.depth, tokens: agent.tokens }));
+	}
+
+	const clip = (value: unknown, max = 80): string => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "");
 
 	function pushStatus(): void {
 		client?.sendStatus();
@@ -134,16 +153,23 @@ export default function piWebUi(pi: ExtensionAPI): void {
 		if (myEpoch !== epoch || !enabled) return;
 		let changed = false;
 		if (jobList) {
-			const next = jobList.filter((task) => task.status === "running").length;
-			if (next !== jobs) {
-				jobs = next;
+			const running = jobList.filter((task) => task.status === "running");
+			const items = running.slice(0, STATUS_ITEMS_MAX).map((task) => ({ name: clip(task.name) || "(unnamed job)" }));
+			if (running.length !== jobs || JSON.stringify(items) !== JSON.stringify(jobItems)) {
+				jobs = running.length;
+				jobItems = items;
 				changed = true;
 			}
 		}
 		if (watchList) {
-			const next = watchList.filter((watch) => watch.status === "running").length;
-			if (next !== watches) {
-				watches = next;
+			const running = watchList.filter((watch) => watch.status === "running");
+			const items = running.slice(0, STATUS_ITEMS_MAX).map((watch) => {
+				const every = typeof watch.every_seconds === "number" ? ` every ${watch.every_seconds}s` : "";
+				return { name: clip(watch.name) || "(unnamed watch)", detail: `${String(watch.mode ?? "watch")}${every}` };
+			});
+			if (running.length !== watches || JSON.stringify(items) !== JSON.stringify(watchItems)) {
+				watches = running.length;
+				watchItems = items;
 				changed = true;
 			}
 		}
@@ -166,9 +192,30 @@ export default function piWebUi(pi: ExtensionAPI): void {
 		responseUnsubscribers.push(
 			pi.events.on("subagents:started", (event: AnyCtx) => {
 				if (event?.id) {
-					subagents.add(String(event.id));
+					subagents.set(String(event.id), {
+						name: clip(event.description) || clip(event.type) || "subagent",
+						type: clip(event.type, 40),
+						startedAt: typeof event.startedAt === "number" ? event.startedAt : Date.now(),
+						depth: typeof event.depth === "number" ? event.depth : 1,
+						tokens: 0,
+					});
 					pushStatus();
 				}
+			}),
+		);
+		// Spend arrives per assistant message; keep a running total per subagent and
+		// push it at most every few seconds so a busy subagent does not flood the hub.
+		responseUnsubscribers.push(
+			pi.events.on("subagents:usage", (event: AnyCtx) => {
+				const agent = subagents.get(String(event?.id));
+				if (!agent) return;
+				agent.tokens += (Number(event?.usage?.input) || 0) + (Number(event?.usage?.output) || 0);
+				if (tokenPushTimer) return;
+				tokenPushTimer = setTimeout(() => {
+					tokenPushTimer = undefined;
+					pushStatus();
+				}, TOKEN_PUSH_MS);
+				tokenPushTimer.unref();
 			}),
 		);
 		for (const channel of ["subagents:completed", "subagents:failed"]) {
@@ -191,6 +238,8 @@ export default function piWebUi(pi: ExtensionAPI): void {
 	}
 
 	function unsubscribeBus(): void {
+		if (tokenPushTimer) clearTimeout(tokenPushTimer);
+		tokenPushTimer = undefined;
 		for (const unsubscribe of responseUnsubscribers.splice(0)) {
 			try {
 				unsubscribe();

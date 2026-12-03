@@ -511,4 +511,52 @@ test("job and watch counts come from the status APIs without polling", async () 
 	});
 });
 
+test("running jobs, watchers and subagents are reported by name, with subagent tokens so far", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		fake.events.on("pi-background-jobs:request:v1", (event) => {
+			fake.events.emit("pi-background-jobs:response:v1", {
+				schema_version: "pi-background-jobs.extension-response.v1",
+				request_id: event.request_id,
+				operation: "status",
+				ok: true,
+				result: { tasks: [{ id: "a", name: "  build\n the   docs ", status: "running" }, { id: "b", name: "old", status: "exited" }] },
+			});
+		});
+		fake.events.on("pi-watch:request:v1", (event) => {
+			fake.events.emit("pi-watch:response:v1", {
+				schema_version: "pi-watch.extension-response.v1",
+				request_id: event.request_id,
+				operation: "status",
+				ok: true,
+				result: { watches: [{ id: "w", name: "ci", mode: "poll", every_seconds: 60, status: "running" }, { id: "p", name: "paused one", status: "paused" }] },
+			});
+		});
+		await fake.fire("agent_start", {}, ctx);
+		const named = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.jobItems?.length === 1 && agentOf(m)?.watchItems?.length === 1);
+		// Only running ones are listed, names are tidied, and a watcher shows its mode and interval but never a command.
+		assert.deepEqual(agentOf(named)?.jobItems, [{ name: "build the docs" }]);
+		assert.deepEqual(agentOf(named)?.watchItems, [{ name: "ci", detail: "poll every 60s" }]);
+
+		fake.events.emit("subagents:started", { id: "s1", type: "Explore", description: "read the logs", startedAt: 1000, depth: 1 });
+		fake.events.emit("subagents:started", { id: "s2", type: "general-purpose", description: "check the schema", startedAt: 2000, depth: 2 });
+		const listed = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.subagentItems?.length === 2);
+		assert.deepEqual(agentOf(listed)?.subagentItems, [
+			{ name: "read the logs", detail: "Explore", startedAt: 1000, depth: 1, tokens: 0 },
+			{ name: "check the schema", detail: "general-purpose", startedAt: 2000, depth: 2, tokens: 0 },
+		]);
+
+		// Spend arrives per message; the running total is pushed (batched), cache reads excluded.
+		fake.events.emit("subagents:usage", { id: "s1", usage: { input: 100, output: 50, cacheRead: 9999 } });
+		fake.events.emit("subagents:usage", { id: "s1", usage: { input: 10, output: 5, cacheRead: 9999 } });
+		fake.events.emit("subagents:usage", { id: "unknown", usage: { input: 1, output: 1 } });
+		const spent = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.subagentItems?.[0]?.tokens === 165);
+		assert.equal(agentOf(spent)?.subagentItems?.[1]?.tokens, 0);
+
+		// Finishing removes it from the list and the count.
+		fake.events.emit("subagents:completed", { id: "s1" });
+		const rest = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.subagents === 1);
+		assert.deepEqual(agentOf(rest)?.subagentItems?.map((i) => i.name), ["check the schema"]);
+	});
+});
+
 export type { AgentStatus };

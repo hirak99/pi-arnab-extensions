@@ -118,6 +118,23 @@ export interface Mark {
  */
 export type AgentState = "busy" | "waiting" | "idle" | "offline";
 
+/** One running job, watcher or subagent, as shown in the status lists. */
+export interface StatusItem {
+	/** Job or watcher name, or the subagent's description. */
+	name: string;
+	/** Extra context: a watcher's mode and interval, or a subagent's type. */
+	detail?: string;
+	/** Epoch milliseconds the item started, when known. */
+	startedAt?: number;
+	/** Nesting depth of a subagent (1 = started by the main agent). */
+	depth?: number;
+	/** Tokens a subagent has used so far (input + output, cache reads excluded). */
+	tokens?: number;
+}
+
+/** At most this many items per list are kept; the counts always cover everything. */
+export const STATUS_ITEMS_MAX = 10;
+
 /** Live status reported by the bridge (all optional; merged by the hub). */
 export interface AgentStatus {
 	busy?: boolean;
@@ -129,6 +146,9 @@ export interface AgentStatus {
 	jobs?: number;
 	watches?: number;
 	subagents?: number;
+	jobItems?: StatusItem[];
+	watchItems?: StatusItem[];
+	subagentItems?: StatusItem[];
 }
 
 export interface AgentSummary {
@@ -151,6 +171,10 @@ export interface AgentSummary {
 	jobs: number;
 	watches: number;
 	subagents: number;
+	/** What is running, for tooltips and the status lists (at most STATUS_ITEMS_MAX each). */
+	jobItems?: StatusItem[];
+	watchItems?: StatusItem[];
+	subagentItems?: StatusItem[];
 	idleSince?: string;
 	lastMessageAt?: string;
 	// Per-viewer fields:

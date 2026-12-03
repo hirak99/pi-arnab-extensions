@@ -12,9 +12,10 @@ import { WebSocket, WebSocketServer } from "ws";
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
 import type { WebUiConfig, WebUiPaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
-import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, excerpt } from "../protocol.ts";
+import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, STATUS_ITEMS_MAX, excerpt } from "../protocol.ts";
 import type {
 	AgentState,
+	StatusItem,
 	AgentStatus,
 	AgentSummary,
 	BridgeToHub,
@@ -126,6 +127,39 @@ function parseCookies(header: string | undefined): Record<string, string> {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Bounds and cleans the item lists a bridge reports; everything else in the status is passed through. */
+function cleanStatus(status: AgentStatus): AgentStatus {
+	const clean = (raw: unknown): StatusItem[] | undefined => {
+		if (!Array.isArray(raw)) return undefined;
+		const items: StatusItem[] = [];
+		for (const entry of raw.slice(0, STATUS_ITEMS_MAX)) {
+			if (!entry || typeof entry !== "object" || typeof entry.name !== "string") continue;
+			const number = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined);
+			const startedAt = number(entry.startedAt);
+			const depth = number(entry.depth);
+			const tokens = number(entry.tokens);
+			items.push({
+				name: entry.name.slice(0, 120),
+				...(typeof entry.detail === "string" && entry.detail ? { detail: entry.detail.slice(0, 80) } : {}),
+				...(startedAt !== undefined ? { startedAt } : {}),
+				...(depth !== undefined ? { depth: Math.min(depth, 20) } : {}),
+				...(tokens !== undefined ? { tokens } : {}),
+			});
+		}
+		return items;
+	};
+	const { jobItems, watchItems, subagentItems, ...rest } = status as AgentStatus & Record<string, unknown>;
+	const jobs = clean(jobItems);
+	const watches = clean(watchItems);
+	const subagents = clean(subagentItems);
+	return {
+		...(rest as AgentStatus),
+		...(jobs ? { jobItems: jobs } : {}),
+		...(watches ? { watchItems: watches } : {}),
+		...(subagents ? { subagentItems: subagents } : {}),
+	};
 }
 
 export class Hub {
@@ -549,6 +583,9 @@ export class Hub {
 			jobs: status?.jobs ?? 0,
 			watches: status?.watches ?? 0,
 			subagents: status?.subagents ?? 0,
+			...(status?.jobItems?.length ? { jobItems: status.jobItems } : {}),
+			...(status?.watchItems?.length ? { watchItems: status.watchItems } : {}),
+			...(status?.subagentItems?.length ? { subagentItems: status.subagentItems } : {}),
 			...(live?.idleSince ? { idleSince: live.idleSince } : {}),
 			...(lastMessageAt ? { lastMessageAt } : {}),
 			flags: flags.flags,
@@ -707,7 +744,7 @@ export class Hub {
 			case "status": {
 				if (!isRecord(message.status)) return undefined;
 				const wasBusy = Boolean(agent.status.busy);
-				agent.status = { ...agent.status, ...(message.status as AgentStatus) };
+				agent.status = { ...agent.status, ...cleanStatus(message.status as AgentStatus) };
 				const busy = Boolean(agent.status.busy);
 				if (wasBusy && !busy) agent.idleSince = new Date().toISOString();
 				else if (!wasBusy && busy) delete agent.idleSince;
