@@ -3,8 +3,12 @@ import { WebSocket } from "ws";
 import { PROTOCOL_VERSION } from "../protocol.ts";
 import type { AgentStatus, BridgeToHub, HubToBridge, PromptFromWeb } from "../protocol.ts";
 
+type Reply = Extract<HubToBridge, { type: "flagResult" | "usersResult" }>;
+type RequestFrame = Extract<BridgeToHub, { type: "flag" | "listUsers" }>;
+
 const MAX_OUTBOX = 200;
 const MAX_BACKOFF_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 5000;
 
 export interface BridgeClientOptions {
 	socketPath: string;
@@ -31,6 +35,7 @@ export class BridgeClient {
 	private attempt = 0;
 	private timer: NodeJS.Timeout | undefined;
 	private outbox: BridgeToHub[] = [];
+	private pending = new Map<string, { resolve: (reply: Reply) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
 
 	constructor(options: BridgeClientOptions) {
 		this.options = options;
@@ -54,6 +59,7 @@ export class BridgeClient {
 		this.ws = undefined;
 		this.setReady(false);
 		this.outbox = [];
+		this.rejectPending("the web UI hub connection was closed");
 		ws?.removeAllListeners();
 		ws?.on("error", () => undefined);
 		ws?.terminate();
@@ -69,6 +75,35 @@ export class BridgeClient {
 		if (message.type === "status" || message.type === "hello") return;
 		this.outbox.push(message);
 		if (this.outbox.length > MAX_OUTBOX) this.outbox.shift();
+	}
+
+	/**
+	 * Sends a request and waits for the hub's answer (matched by `requestId`). Never
+	 * queued: it fails at once when not connected, and after a timeout or a dropped
+	 * connection, so a tool call cannot hang.
+	 */
+	request(frame: RequestFrame, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Reply> {
+		if (this.stopped || !this.ready || this.ws?.readyState !== WebSocket.OPEN) {
+			return Promise.reject(new Error("The web UI hub is not connected right now."));
+		}
+		const ws = this.ws;
+		return new Promise<Reply>((resolve, reject) => {
+			const timer = setTimeout(() => {
+				this.pending.delete(frame.requestId);
+				reject(new Error("The web UI hub did not answer in time."));
+			}, timeoutMs);
+			timer.unref();
+			this.pending.set(frame.requestId, { resolve, reject, timer });
+			ws.send(JSON.stringify(frame));
+		});
+	}
+
+	private rejectPending(reason: string): void {
+		for (const entry of this.pending.values()) {
+			clearTimeout(entry.timer);
+			entry.reject(new Error(reason));
+		}
+		this.pending.clear();
 	}
 
 	sendStatus(): void {
@@ -111,6 +146,13 @@ export class BridgeClient {
 				for (const item of queued) ws.send(JSON.stringify(item));
 			} else if (message.type === "prompt") {
 				this.options.onPrompt(message);
+			} else if (message.type === "flagResult" || message.type === "usersResult") {
+				const entry = this.pending.get(message.requestId);
+				if (entry) {
+					clearTimeout(entry.timer);
+					this.pending.delete(message.requestId);
+					entry.resolve(message);
+				}
 			} else if (message.type === "error") {
 				this.options.onHubError?.(message.message);
 			}
@@ -120,6 +162,7 @@ export class BridgeClient {
 			if (this.ws !== ws) return;
 			this.ws = undefined;
 			this.setReady(false);
+			this.rejectPending("the web UI hub connection was lost");
 			// 4001 means another connection for this session replaced us; do not fight it.
 			if (code === 4001) {
 				this.stopped = true;

@@ -8,7 +8,10 @@ export function esc(value) {
 	return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 
-// ─── Tags (identical behaviour to parseTags in src/protocol.ts) ─────────────
+// ─── Tag line of a marked card ──────────────────────────────────────────────
+// Cards posted by web_request_review / web_highlight (and older tagged messages)
+// start with a `[Review Needed] title` or `[Highlight] title` line; the UI shows
+// it as a tagline instead.
 
 const TAG_LINE = /^\s{0,3}\[(Review Needed|Highlight)\][ \t]*(.*)$/i;
 const FENCE = /^\s{0,3}(```|~~~)/;

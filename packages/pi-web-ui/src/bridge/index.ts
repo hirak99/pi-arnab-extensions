@@ -13,7 +13,7 @@ import { webUiDir, webUiPaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
 import type { AgentStatus, PromptFromWeb } from "../protocol.ts";
 import { BridgeClient } from "./client.ts";
-import { TAG_GUIDELINE, classifyForeignUserText, customNoteText, formatWebPrompt, toolLabel } from "./format.ts";
+import { classifyForeignUserText, customNoteText, formatWebPrompt, toolLabel } from "./format.ts";
 
 const JOB_REQUEST_CHANNEL = "pi-background-jobs:request:v1";
 const JOB_RESPONSE_CHANNEL = "pi-background-jobs:response:v1";
@@ -59,6 +59,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 	let responseUnsubscribers: Array<() => void> = [];
 	const pendingStatus = new Map<string, (tasks: Array<Record<string, unknown>> | undefined) => void>();
 	let toolRegistered = false;
+	const WEB_TOOL_NAMES = ["web_send_image", "web_request_review", "web_highlight", "web_list_users"];
 	/** Identity of this runtime instance, for the process-wide owner slot. */
 	const self = {};
 	let isRoot = false;
@@ -246,7 +247,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 	}
 
 	function onConnected(): void {
-		registerImageTool();
+		registerWebTools();
 		const ack = Reflect.get(globalThis, RELOAD_ACK_KEY) as { sessionId: string } | undefined;
 		if (ack && ack.sessionId === sessionId) {
 			Reflect.deleteProperty(globalThis, RELOAD_ACK_KEY);
@@ -339,9 +340,60 @@ export default function piWebUi(pi: ExtensionAPI): void {
 		},
 	});
 
-	// ── image tool (registered only while connected) ─────────────────────────
+	// ── agent tools (registered only while connected)
 
-	function registerImageTool(): void {
+	let requestCounter = 0;
+	const nextRequestId = (): string => `${sessionId ?? "session"}-${++requestCounter}`;
+
+	function registerMarkTool(name: "web_request_review" | "web_highlight", kind: "flag" | "highlight"): void {
+		const review = kind === "flag";
+		pi.registerTool({
+			name,
+			label: review ? "Request Review In Web UI" : "Highlight In Web UI",
+			description: review
+				? "Ask the person using the web UI for a decision or review. Posts a card with your title and details in the chat " +
+					"and lists it on their review board until they answer. Their reply arrives as a message that starts with " +
+					"[Re: <title>]. Use it sparingly, only when you need their input to continue or a decision only they can make; " +
+					"for everything else just write your message. Optional `to` names who it is for."
+				: "Highlight a key result in the web UI so it stays easy to find: posts a card with your title and details and " +
+					"lists it on the board's Highlights tab. Use it sparingly, for a finished result worth keeping (a table, a " +
+					"number, a conclusion), not for routine progress. Optional `to` names who it is for.",
+			promptSnippet: review ? "Ask the web UI user to review or decide something" : "Highlight a key result in the web UI",
+			parameters: Type.Object({
+				title: Type.String({ description: "One-line summary, at most 100 characters. It becomes the card title and the reply tag." }),
+				details: Type.Optional(Type.String({ description: "Markdown body shown in the card: the question, options or the result itself." })),
+				to: Type.Optional(
+					Type.Array(Type.String(), {
+						description: 'User ids this is for (see web_list_users), or ["all"]. Omit to address everyone.',
+					}),
+				),
+			}),
+			async execute(_toolCallId, params) {
+				const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: { ok: false, error: text } });
+				if (!client?.connected) return fail("The web UI is not connected.");
+				try {
+					const reply = await client.request({
+						type: "flag",
+						requestId: nextRequestId(),
+						kind,
+						title: params.title,
+						...(params.details !== undefined ? { details: params.details } : {}),
+						...(params.to !== undefined ? { to: params.to } : {}),
+					});
+					if (reply.type !== "flagResult") return fail("Unexpected answer from the web UI hub.");
+					if (!reply.ok) return fail(reply.error ?? "The web UI rejected the request.");
+					const text = review
+						? "Review requested in the web UI. The answer will arrive as a message that starts with [Re: " + params.title.trim() + "]."
+						: "Highlighted in the web UI.";
+					return { content: [{ type: "text" as const, text }], details: { ok: true } };
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : String(error));
+				}
+			},
+		});
+	}
+
+	function registerWebTools(): void {
 		if (toolRegistered) return;
 		toolRegistered = true;
 		pi.registerTool({
@@ -389,9 +441,33 @@ export default function piWebUi(pi: ExtensionAPI): void {
 				return { content: [{ type: "text" as const, text: "Image sent to the web UI." }], details: { ok: true, mediaType, bytes: bytes.length } };
 			},
 		});
+		registerMarkTool("web_request_review", "flag");
+		registerMarkTool("web_highlight", "highlight");
+		pi.registerTool({
+			name: "web_list_users",
+			label: "List Web UI Users",
+			description:
+				"List the people who use the web UI, as {id, displayName}. Use it to find the id to pass as `to` in " +
+				"web_request_review or web_highlight when a specific person should see an item.",
+			promptSnippet: "List web UI user ids and names",
+			parameters: Type.Object({}),
+			async execute(): Promise<{ content: Array<{ type: "text"; text: string }>; details: { ok: boolean; error?: string; users?: Array<{ id: string; displayName: string }> } }> {
+				const unavailable = (text: string) => ({ content: [{ type: "text" as const, text }], details: { ok: false, error: text } });
+				if (!client?.connected) return unavailable("The web UI is not connected.");
+				try {
+					const reply = await client.request({ type: "listUsers", requestId: nextRequestId() });
+					if (reply.type !== "usersResult") return unavailable("Unexpected answer from the web UI hub.");
+					const lines = reply.users.map((user) => `${user.id}: ${user.displayName}`);
+					return { content: [{ type: "text" as const, text: lines.join("\n") || "No users." }], details: { ok: true, users: reply.users } };
+				} catch (error) {
+					return unavailable(error instanceof Error ? error.message : String(error));
+				}
+			},
+		});
 		try {
 			const active = pi.getActiveTools();
-			if (!active.includes("web_send_image")) pi.setActiveTools([...active, "web_send_image"]);
+			const missing = WEB_TOOL_NAMES.filter((name) => !active.includes(name));
+			if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
 		} catch {
 			// Older Pi versions activate dynamically registered tools on their own.
 		}
@@ -469,16 +545,6 @@ export default function piWebUi(pi: ExtensionAPI): void {
 			reloadPending = false;
 			dispatchReload();
 		}
-	});
-
-	pi.on("before_agent_start", async (event: AnyCtx) => {
-		if (!client?.connected) return;
-		const guidelines = event?.systemPromptOptions?.promptGuidelines;
-		if (Array.isArray(guidelines)) {
-			if (!guidelines.includes(TAG_GUIDELINE)) guidelines.push(TAG_GUIDELINE);
-			return;
-		}
-		return { systemPrompt: `${event.systemPrompt}\n\n${TAG_GUIDELINE}` };
 	});
 
 	// ── lifecycle ─────────────────────────────────────────────────────────────

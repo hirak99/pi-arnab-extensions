@@ -300,12 +300,11 @@ test("web prompts reach the agent attributed, are not echoed back, and the reply
 		// Pi reports the injected prompt as a user message; it must not appear twice.
 		await fake.fire("message_end", { message: { role: "user", content: [{ type: "text", text: "[Arnab (arnab)]: run the tests" }] } }, ctx);
 		await fake.fire("tool_execution_start", { toolName: "read", args: { path: "/a.ts" } }, ctx);
-		await fake.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "[Review Needed] Ship it?\nAll green." }] } }, ctx);
+		await fake.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "All green." }] } }, ctx);
 		const tool = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "tool");
 		assert.equal(tool.message.text, "📄 reading /a.ts");
-		const reply = await browser.waitFor(messageWith("[Review Needed] Ship it?\nAll green."));
+		const reply = await browser.waitFor(messageWith("All green."));
 		assert.equal(reply.message.role, "assistant");
-		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.flags === 1);
 
 		// While busy, a second web prompt steers the running turn.
 		browser.send({ type: "send", agentKey: KEY, text: "also lint" });
@@ -408,18 +407,46 @@ test("the image tool exists only once connected and accepts only real images", a
 	});
 });
 
-test("the tag guideline is added only while connected", async () => {
-	await withExtension(async ({ fake, ctx }) => {
-		const options = { promptGuidelines: [] as string[] };
-		await fake.fire("before_agent_start", { systemPrompt: "base", systemPromptOptions: options }, ctx);
-		assert.equal(options.promptGuidelines.length, 1);
-		assert.match(options.promptGuidelines[0] ?? "", /\[Review Needed\]/);
+test("review, highlight and user-list tools post cards, explain mistakes, and the old text tags do nothing", async () => {
+	await withExtension(async ({ fx, browser, fake, ctx }) => {
+		const names = ["web_send_image", "web_request_review", "web_highlight", "web_list_users"];
+		for (const name of names) assert.ok(fake.tools.get(name), `${name} registered once connected`);
+		assert.match(fake.tools.get("web_request_review").description, /\[Re: <title>\]/);
+
+		const review = await fake.tools.get("web_request_review").execute("1", { title: "Ship it?", details: "All green." }, undefined, undefined, ctx);
+		assert.equal(review.details.ok, true);
+		assert.match(review.content[0].text, /\[Re: Ship it\?\]/);
+		const card = await browser.waitFor(messageWith("[Review Needed] Ship it?\nAll green."));
+		assert.equal(card.message.role, "assistant");
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.flags === 1);
+
+		const highlight = await fake.tools.get("web_highlight").execute("2", { title: "Best run", to: ["all"] }, undefined, undefined, ctx);
+		assert.equal(highlight.details.ok, true);
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.highlights === 1);
+
+		const bad = await fake.tools.get("web_request_review").execute("3", { title: "x", to: ["nobody"] }, undefined, undefined, ctx);
+		assert.equal(bad.details.ok, false);
+		assert.match(bad.content[0].text, /unknown user id "nobody"; valid ids: /);
+
+		const users = await fake.tools.get("web_list_users").execute("4", {}, undefined, undefined, ctx);
+		assert.equal(users.details.ok, true);
+		assert.ok(users.details.users.some((user: { id: string }) => user.id === "arnab"));
+
+		// A text tag in an ordinary reply is just text now.
+		await fake.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "[Review Needed] not a tool call" }] } }, ctx);
+		await browser.waitFor(messageWith("[Review Needed] not a tool call"));
+		assert.equal(fx.hub.store.marksFor(KEY, "arnab").filter((mark) => mark.kind === "flag").length, 1);
 	});
-	const fake = fakePi();
-	piWebUi(fake.pi);
-	const options = { promptGuidelines: [] as string[] };
-	await fake.fire("before_agent_start", { systemPrompt: "base", systemPromptOptions: options }, fakeCtx("/tmp"));
-	assert.equal(options.promptGuidelines.length, 0);
+});
+
+test("the tools fail fast and clearly once the bridge is stopped", async () => {
+	await withExtension(async ({ fake, ctx }) => {
+		const tool = fake.tools.get("web_request_review");
+		await fake.fire("session_shutdown", { reason: "quit" }, ctx);
+		const result = await tool.execute("1", { title: "Anyone there?" }, undefined, undefined, ctx);
+		assert.equal(result.details.ok, false);
+		assert.match(result.content[0].text, /not connected/);
+	});
 });
 
 test("job and watch counts come from the status APIs without polling", async () => {

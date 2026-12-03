@@ -12,7 +12,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
 import type { WebUiConfig, WebUiPaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
-import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, excerpt, parseTags } from "../protocol.ts";
+import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, excerpt } from "../protocol.ts";
 import type {
 	AgentState,
 	AgentStatus,
@@ -719,21 +719,7 @@ export class Hub {
 				if (message.role !== "user" && message.role !== "assistant" && message.role !== "note") return undefined;
 				const text = message.text.slice(0, 200_000);
 				const author = message.role === "user" ? this.sanitizeAuthor(message.author) : undefined;
-				const stored = await this.appendAndBroadcast(key, { role: message.role, text, ...(author ? { author } : {}) });
-				if (message.role === "assistant") {
-					const tag = parseTags(text);
-					if (tag) {
-						this.store.addMark({
-							agentKey: key,
-							messageId: stored.id,
-							kind: tag.kind,
-							title: tag.title,
-							preview: previewOf(text),
-							by: "agent",
-						});
-						this.broadcastMarks(key);
-					}
-				}
+				await this.appendAndBroadcast(key, { role: message.role, text, ...(author ? { author } : {}) });
 				return undefined;
 			}
 			case "tool": {

@@ -211,7 +211,16 @@ test("agents combine the registry with live bridge status, and chat reaches the 
 	}
 });
 
-test("tags create flags and highlights; replying clears a flag; bookmarks stay private", async () => {
+let cardRequests = 0;
+/** Posts a flag or highlight card the way the bridge tools do and waits for the hub's answer. */
+async function postCard(bridge: Awaited<ReturnType<typeof openBridge>>, kind: "flag" | "highlight", title: string, details?: string): Promise<void> {
+	const requestId = `card-${++cardRequests}`;
+	bridge.send({ type: "flag", requestId, kind, title, ...(details ? { details } : {}) } satisfies BridgeToHub);
+	const result = await bridge.waitFor((m): m is Extract<HubToBridge, { type: "flagResult" }> => m.type === "flagResult" && m.requestId === requestId);
+	assert.equal(result.ok, true, result.error);
+}
+
+test("cards create flags and highlights; replying clears a flag; bookmarks stay private", async () => {
 	const fx = await fixture();
 	try {
 		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
@@ -222,11 +231,12 @@ test("tags create flags and highlights; replying clears a flag; bookmarks stay p
 			await browser.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
 		}
 
-		// A code fence mentioning the tag must not flag.
-		bridge.send({ type: "message", role: "assistant", text: "Example:\n```\n[Review Needed] not real\n```" } satisfies BridgeToHub);
-		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.text.startsWith("Example"));
+		// A tag written in ordinary text is just text: only the tools create marks.
+		bridge.send({ type: "message", role: "assistant", text: "[Review Needed] not real\nExample" } satisfies BridgeToHub);
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.text.startsWith("[Review Needed] not real"));
+		assert.equal(fx.hub.store.marksFor(KEY, "arnab").length, 0);
 
-		bridge.send({ type: "message", role: "assistant", text: "[Review Needed] Decision on Vast AI spend\nSpend is $412." } satisfies BridgeToHub);
+		await postCard(bridge, "flag", "Decision on Vast AI spend", "Spend is $412.");
 		const flagged = await arnab.waitFor(
 			(m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((mark) => mark.kind === "flag"),
 		);
@@ -238,7 +248,7 @@ test("tags create flags and highlights; replying clears a flag; bookmarks stay p
 		const summary = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.flags === 1);
 		assert.equal(agentOf(summary)?.flagTitle, "Decision on Vast AI spend");
 
-		bridge.send({ type: "message", role: "assistant", text: "[Highlight] Accuracy table\n| a | b |" } satisfies BridgeToHub);
+		await postCard(bridge, "highlight", "Accuracy table", "| a | b |");
 		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((mark) => mark.kind === "highlight"));
 
 		// Arnab bookmarks the flagged message; Johnny must not see it.
@@ -259,7 +269,7 @@ test("tags create flags and highlights; replying clears a flag; bookmarks stay p
 		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.flags === 0);
 
 		// keepMark leaves a flag set.
-		bridge.send({ type: "message", role: "assistant", text: "[Review Needed] Second question" } satisfies BridgeToHub);
+		await postCard(bridge, "flag", "Second question");
 		const second = await arnab.waitFor(
 			(m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((mark) => mark.title === "Second question"),
 		);
@@ -407,8 +417,8 @@ test("cleared marks expire after 24 hours while open marks never do", async () =
 		const bridge = await openBridge(fx);
 		arnab.send({ type: "open", agentKey: KEY });
 		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
-		bridge.send({ type: "message", role: "assistant", text: "[Review Needed] Old question" } satisfies BridgeToHub);
-		bridge.send({ type: "message", role: "assistant", text: "[Review Needed] Still open" } satisfies BridgeToHub);
+		await postCard(bridge, "flag", "Old question");
+		await postCard(bridge, "flag", "Still open");
 		const both = await arnab.waitFor(
 			(m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.filter((mark) => mark.kind === "flag").length === 2,
 		);

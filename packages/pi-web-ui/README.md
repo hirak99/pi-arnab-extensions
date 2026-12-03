@@ -114,19 +114,37 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   or tool output. Messages from several people are attributed like Discord:
   the agent sees `[Name (id)]: …`.
 - **Signals**, loudest first:
-  - **Flag**: the agent starts a line with `[Review Needed] <title>`. Shows
+  - **Flag**: the agent calls `web_request_review`. Shows
     `⚑ N` and the title in the sidebar. Replying with the quote button prefixes
     `[Re: <title>]` and clears the flag (untick to keep it); **Reviewed** clears
     it without a reply.
-  - **Highlight**: `[Highlight] <title>`, shown as `★ N`.
+  - **Highlight**: the agent calls `web_highlight`, shown as `★ N`.
   - **Unread** per user; **Bookmark** 🔖 is private to you.
-  - Tags count only at the start of a line, outside code blocks, in assistant
-    text. The agent is told about them in one prompt line while connected.
+  - Text tags such as `[Review Needed]` written in an ordinary message are
+    just text; only the tools below create flags and highlights.
 - **Board** per agent: All (open items), Flags, Highlights, Mine and Cleared.
   Cleared items (a flag marked Reviewed, a removed highlight or bookmark) stay
   on the Cleared tab for 24 hours and are then deleted; open items never expire.
 - Long messages fold (> ~14 lines) unless they are flagged, highlighted,
   yours, or images.
+
+## Agent tools
+
+Registered only while the session is connected, so installing the extension is
+all an agent needs; the tool descriptions are the agent's documentation.
+
+| Tool | Arguments | Purpose |
+| --- | --- | --- |
+| `web_request_review` | `title`, optional `details` (markdown), optional `to` (user ids or `all`) | Ask the person for a decision. Posts a card and a board item; the answer arrives as `[Re: <title>]`. |
+| `web_highlight` | same | Keep a key result easy to find. |
+| `web_list_users` | none | The ids and display names that `to` accepts. |
+| `web_send_image` | `path` or `base64`, optional `filename`, `caption` | Show an image in the chat. |
+
+The hub validates every request and returns a readable error the agent can fix
+(for example `unknown user id "jhonny"; valid ids: arnab, johnny`). `title` is
+one line of at most 100 characters; `details` at most 20,000. `to` is stored
+with the item; showing and clearing items per addressee is not built yet, so
+for now every user sees every item.
 
 ## Slash commands in the web chat
 

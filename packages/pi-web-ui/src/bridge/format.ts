@@ -63,6 +63,3 @@ export function customNoteText(customType: unknown, details: unknown): string {
 	const parts = [pick("senderName", "description", "name"), pick("status")].filter((part): part is string => part !== undefined);
 	return `🔔 ${type}${parts.length ? ` · ${parts.join(" · ")}` : ""}`;
 }
-
-export const TAG_GUIDELINE =
-	"When the web UI is connected, start a line with `[Review Needed] <short title>` when you need the user's decision or review, or `[Highlight] <short title>` for a key result worth keeping; use these tags sparingly, at the start of a line outside code blocks.";
