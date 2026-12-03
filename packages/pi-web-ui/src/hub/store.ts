@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, chmod, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 
 import { REPLY_TITLE_MAX, excerpt } from "../protocol.ts";
@@ -10,6 +10,10 @@ const AGENT_KEY = /^[A-Za-z0-9_-]{8,80}$/;
 const MAX_MARKS = 5000;
 /** Cleared marks (reviewed flags, removed highlights/bookmarks) disappear this long after being cleared. */
 export const CLEARED_TTL_MS = 24 * 60 * 60 * 1000;
+/** An agent that left the team registry and has been offline this long loses its history and state. */
+export const STALE_AGENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** `lastSeen` is persisted only when it moves by more than this, so idle polling does not rewrite the file. */
+const LAST_SEEN_PERSIST_MS = 60 * 60 * 1000;
 const PREVIEW_CHARS = 160;
 
 export function isValidAgentKey(key: unknown): key is string {
@@ -77,7 +81,7 @@ export function replyExcerpt(text: string): string {
  */
 export class HubStore {
 	private readonly paths: WebUiPaths;
-	private readonly maxMessages: number;
+	private maxMessages: number;
 	private state: PersistedState = emptyState();
 	private histories = new Map<string, ChatMessage[]>();
 	private chains = new Map<string, Promise<void>>();
@@ -87,6 +91,10 @@ export class HubStore {
 	constructor(paths: WebUiPaths, maxMessages: number) {
 		this.paths = paths;
 		this.maxMessages = maxMessages;
+	}
+
+	setMaxMessages(max: number): void {
+		this.maxMessages = max;
 	}
 
 	private serialize<T>(name: string, operation: () => Promise<T>): Promise<T> {
@@ -178,8 +186,10 @@ export class HubStore {
 		// write reflects exactly the state right after this message (later messages are
 		// pushed to memory before their own queued writes run).
 		let snapshot: string | undefined;
+		let droppedImages: string[] = [];
 		if (messages.length > Math.ceil(this.maxMessages * 1.25)) {
-			messages.splice(0, messages.length - this.maxMessages);
+			const dropped = messages.splice(0, messages.length - this.maxMessages);
+			droppedImages = dropped.flatMap((m) => (m.image ? [m.image.id] : []));
 			snapshot = `${messages.map((m) => JSON.stringify(m)).join("\n")}\n`;
 		}
 		const line = `${JSON.stringify(message)}\n`;
@@ -192,6 +202,8 @@ export class HubStore {
 			const temp = `${file}.${process.pid}.tmp`;
 			await writeFile(temp, snapshot, { mode: 0o600 });
 			await rename(temp, file);
+			// Images of messages that just left the history would otherwise stay on disk forever.
+			for (const id of droppedImages) await this.deleteImage(id);
 		});
 		return message;
 	}
@@ -395,11 +407,56 @@ export class HubStore {
 		const previous = this.state.agents[key];
 		const next: KnownAgent = { ...previous, ...info, lastSeen: new Date().toISOString() };
 		if (JSON.stringify({ ...previous, lastSeen: 0 }) === JSON.stringify({ ...next, lastSeen: 0 }) && previous) {
-			// Unchanged details: refresh lastSeen lazily so idle polling does not rewrite the file.
+			// Unchanged details: refresh lastSeen in memory, and persist it only occasionally.
+			const advanced = Date.parse(next.lastSeen) - Date.parse(previous.lastSeen);
 			previous.lastSeen = next.lastSeen;
+			if (!(advanced > LAST_SEEN_PERSIST_MS)) return;
+			this.touch();
 			return;
 		}
 		this.state.agents[key] = next;
+		this.touch();
+	}
+
+	// ── retention ──────────────────────────────────────────────────────────────
+
+	/** Every agent the hub holds data for: remembered details or a history file. */
+	allAgentKeys(): string[] {
+		return [...new Set([...Object.keys(this.state.agents), ...this.histories.keys()])];
+	}
+
+	/** Last time the agent was seen or spoke, in ms since the epoch; undefined when nothing is on record. */
+	async lastActivity(key: string): Promise<number | undefined> {
+		const candidates: number[] = [];
+		const seen = Date.parse(this.state.agents[key]?.lastSeen ?? "");
+		if (Number.isFinite(seen)) candidates.push(seen);
+		const messages = await this.history(key);
+		const last = Date.parse(messages[messages.length - 1]?.ts ?? "");
+		if (Number.isFinite(last)) candidates.push(last);
+		try {
+			candidates.push((await stat(this.historyFile(key))).mtimeMs);
+		} catch {
+			// No history file.
+		}
+		return candidates.length ? Math.max(...candidates) : undefined;
+	}
+
+	/** Deletes everything stored for an agent: history, images, marks, alias, pins and read positions. */
+	async pruneAgent(key: string): Promise<void> {
+		const messages = await this.history(key);
+		const images = messages.flatMap((m) => (m.image ? [m.image.id] : []));
+		this.histories.delete(key);
+		await this.serialize(`history:${key}`, async () => {
+			await rm(this.historyFile(key), { force: true });
+			for (const id of images) await this.deleteImage(id);
+		});
+		delete this.state.agents[key];
+		delete this.state.aliases[key];
+		this.state.marks = this.state.marks.filter((mark) => mark.agentKey !== key);
+		for (const prefs of Object.values(this.state.users)) {
+			prefs.pins = prefs.pins.filter((pin) => pin !== key);
+			delete prefs.lastRead[key];
+		}
 		this.touch();
 	}
 

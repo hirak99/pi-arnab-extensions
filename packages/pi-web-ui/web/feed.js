@@ -95,7 +95,7 @@ function feedHtml() {
 		const marks = store.markIndex.get(m.id) ?? {};
 		if (m.role === "tool") {
 			let chips = "";
-			for (; i < list.length && list[i].role === "tool"; i++) chips += `<span class="tool" title="${esc(list[i].text)}">🔧 ${esc(list[i].text)}</span>`;
+			for (; i < list.length && list[i].role === "tool"; i++) chips += `<span class="tool" title="${esc(list[i].text)}">${esc(list[i].text)}</span>`;
 			i--;
 			html += `<div class="tools">${chips}</div>`;
 		} else if (m.role === "user") html += userHtml(m, marks);

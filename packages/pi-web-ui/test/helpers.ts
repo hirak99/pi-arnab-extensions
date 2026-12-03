@@ -10,6 +10,7 @@ import { hashPassword } from "../src/auth.ts";
 import { DEFAULT_CONFIG, webUiPaths } from "../src/config.ts";
 import type { WebUiConfig } from "../src/config.ts";
 import { Hub } from "../src/hub/hub.ts";
+import type { HubOptions } from "../src/hub/hub.ts";
 import type { RegistryAgent } from "../src/hub/registry.ts";
 import type { AgentSummary, BridgeToHub, ChatMessage, HubToBridge, HubToBrowser, Mark } from "../src/protocol.ts";
 
@@ -27,7 +28,11 @@ export interface Fixture {
 	restart: () => Promise<Fixture>;
 }
 
-export async function fixture(existingDir?: string, existingRegistry?: { agents: RegistryAgent[] }): Promise<Fixture> {
+export async function fixture(
+	existingDir?: string,
+	existingRegistry?: { agents: RegistryAgent[] },
+	extra: Partial<HubOptions> = {},
+): Promise<Fixture> {
 	const dir = existingDir ?? (await mkdtemp(join(tmpdir(), "pwu-")));
 	const paths = webUiPaths(dir);
 	await mkdir(join(dir, "web"), { recursive: true });
@@ -58,6 +63,7 @@ export async function fixture(existingDir?: string, existingRegistry?: { agents:
 		vendor: { "/vendor/marked.js": join(dir, "marked.js") },
 		fontsDir: "",
 		registryPollMs: 60_000,
+		...extra,
 	});
 	await hub.start();
 	const fx: Fixture = {

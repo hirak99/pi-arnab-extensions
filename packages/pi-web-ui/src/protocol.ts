@@ -179,7 +179,7 @@ export interface UserInfo {
 }
 
 export type HubToBrowser =
-	| { type: "hello"; user: UserInfo; protocol: number }
+	| { type: "hello"; user: UserInfo; protocol: number; /** Display names of every user, keyed by id, to label marks set by others. */ users?: Record<string, string> }
 	| { type: "agents"; agents: AgentSummary[]; teams: string[] }
 	| {
 			type: "history";

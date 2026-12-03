@@ -25,7 +25,7 @@ import type {
 	MessageAuthor,
 	UserInfo,
 } from "../protocol.ts";
-import { HubStore, isValidAgentKey, previewOf, replyExcerpt } from "./store.ts";
+import { HubStore, STALE_AGENT_TTL_MS, isValidAgentKey, previewOf, replyExcerpt } from "./store.ts";
 import type { RegistryAgent, RegistrySource } from "./registry.ts";
 
 const COOKIE_NAME = "pi_web_session";
@@ -58,11 +58,21 @@ const CONTENT_TYPES: Record<string, string> = {
 	".ico": "image/x-icon",
 };
 
+export interface ConfigReload {
+	added: string[];
+	removed: string[];
+	passwordChanged: string[];
+	/** True when host, port or `secure` changed; those apply only after a restart. */
+	restartRequired: boolean;
+}
+
 export interface HubOptions {
 	config: WebUiConfig;
 	paths: WebUiPaths;
 	registry?: RegistrySource;
 	registryPollMs?: number;
+	/** Login throttle; tests inject one with a fake clock. */
+	throttle?: LoginThrottle;
 	/** Directory of the browser app; defaults to the package's web/ folder. */
 	webRoot?: string;
 	/** Vendored library files keyed by URL path, e.g. `/vendor/marked.js`. */
@@ -122,7 +132,7 @@ export class Hub {
 	readonly store: HubStore;
 	readonly sessions: SessionStore;
 	private readonly options: HubOptions;
-	private readonly throttle = new LoginThrottle();
+	private readonly throttle: LoginThrottle;
 	private readonly webRoot: string;
 	private readonly vendor: Record<string, string>;
 	private readonly fontsDir: string;
@@ -138,10 +148,14 @@ export class Hub {
 	private registryTimer: NodeJS.Timeout | undefined;
 	private agentsTimer: NodeJS.Timeout | undefined;
 	private pruneTimer: NodeJS.Timeout | undefined;
+	private registryRefresh: Promise<void> | undefined;
+	/** Per bridge connection: the tail of its sequential message queue. */
+	private bridgeTails = new Map<WebSocket, Promise<void>>();
 	private stopped = false;
 
 	constructor(options: HubOptions) {
 		this.options = options;
+		this.throttle = options.throttle ?? new LoginThrottle();
 		this.store = new HubStore(options.paths, options.config.history.maxMessagesPerAgent);
 		this.sessions = new SessionStore(options.paths.sessionsFile);
 		this.webRoot = resolve(options.webRoot ?? join(dirname(fileURLToPath(import.meta.url)), "..", "..", "web"));
@@ -170,6 +184,7 @@ export class Hub {
 		this.store.pruneCleared();
 		await this.sessions.load();
 		await this.refreshRegistry();
+		await this.pruneStaleAgents();
 
 		await this.claimSocket();
 		this.agentWss = new WebSocketServer({ noServer: true, maxPayload: MAX_BRIDGE_PAYLOAD });
@@ -214,15 +229,69 @@ export class Hub {
 
 		this.heartbeat = setInterval(() => this.pingAll(), HEARTBEAT_MS);
 		this.heartbeat.unref();
-		this.registryTimer = setInterval(() => void this.refreshRegistry(true), this.options.registryPollMs ?? 3000);
+		this.registryTimer = setInterval(() => void this.syncRegistry(), this.options.registryPollMs ?? 3000);
 		this.registryTimer.unref();
-		this.pruneTimer = setInterval(() => this.pruneCleared(), PRUNE_INTERVAL_MS);
+		this.pruneTimer = setInterval(() => void this.pruneExpired(), PRUNE_INTERVAL_MS);
 		this.pruneTimer.unref();
+	}
+
+	/**
+	 * Applies a re-read config without restarting: users (added, removed, changed
+	 * password or name) and the history size take effect immediately. A removed
+	 * user, or one whose password changed, is signed out everywhere. The listening
+	 * address and `secure` need a restart, so they are only reported.
+	 */
+	async reloadConfig(next: WebUiConfig): Promise<ConfigReload> {
+		const previous = this.options.config;
+		const added = Object.keys(next.users).filter((id) => !previous.users[id]);
+		const removed = Object.keys(previous.users).filter((id) => !next.users[id]);
+		const passwordChanged = Object.keys(next.users).filter((id) => previous.users[id] && previous.users[id]?.passwordHash !== next.users[id]?.passwordHash);
+		const restartRequired =
+			previous.server.host !== next.server.host || previous.server.port !== next.server.port || previous.server.secure !== next.server.secure;
+		this.options.config = {
+			...next,
+			// Keep the running listener settings so behaviour matches what is actually bound.
+			server: restartRequired ? previous.server : next.server,
+		};
+		this.store.setMaxMessages(next.history.maxMessagesPerAgent);
+		for (const id of [...removed, ...passwordChanged]) {
+			await this.sessions.destroyUser(id);
+			for (const browser of this.browsers) if (browser.user.id === id) browser.ws.close(4003, "signed out");
+		}
+		return { added, removed, passwordChanged, restartRequired };
 	}
 
 	/** Drops cleared marks past their retention and refreshes any board that was showing them. */
 	pruneCleared(now = Date.now()): void {
 		for (const key of this.store.pruneCleared(now)) this.broadcastMarks(key);
+	}
+
+	/**
+	 * Deletes all data of agents that are no longer registered, are not connected,
+	 * and have been silent for 30 days. Registered agents are never pruned: the
+	 * registry decides how long they exist.
+	 */
+	async pruneStaleAgents(now = Date.now()): Promise<string[]> {
+		const pruned: string[] = [];
+		for (const key of this.store.allAgentKeys()) {
+			if (this.registry.has(key) || this.live.has(key)) continue;
+			const last = await this.store.lastActivity(key);
+			if (last === undefined || now - last < STALE_AGENT_TTL_MS) continue;
+			await this.store.pruneAgent(key);
+			pruned.push(key);
+		}
+		if (pruned.length > 0) this.scheduleAgents();
+		return pruned;
+	}
+
+	async pruneExpired(now = Date.now()): Promise<void> {
+		this.pruneCleared(now);
+		await this.pruneStaleAgents(now).catch((error) => console.error("[pi-web-ui] pruning failed:", error));
+	}
+
+	/** Resolves once messages already received from bridges have been handled. */
+	async idle(): Promise<void> {
+		await Promise.all([...this.bridgeTails.values()]);
 	}
 
 	async stop(): Promise<void> {
@@ -262,6 +331,14 @@ export class Hub {
 	}
 
 	// ── registry ───────────────────────────────────────────────────────────────
+
+	/** Re-reads the registry now; concurrent callers share one read. */
+	syncRegistry(): Promise<void> {
+		this.registryRefresh ??= this.refreshRegistry(true).finally(() => {
+			this.registryRefresh = undefined;
+		});
+		return this.registryRefresh;
+	}
 
 	private async refreshRegistry(notify = false): Promise<void> {
 		if (!this.options.registry || this.stopped) return;
@@ -384,7 +461,7 @@ export class Hub {
 		const waitMs = this.throttle.retryAfterMs(body.user);
 		if (waitMs > 0) {
 			const seconds = Math.ceil(waitMs / 1000);
-			return this.json(res, 429, { error: `Too many attempts; try again in ${seconds}s`, retryAfter: seconds }, { "Retry-After": String(seconds) });
+			return this.json(res, 429, { error: `Please wait ${seconds}s before trying again`, retryAfter: seconds }, { "Retry-After": String(seconds) });
 		}
 		const user = this.options.config.users[body.user];
 		const ok = user ? await verifyPassword(body.password, user.passwordHash) : await verifyAgainstDummy(body.password);
@@ -438,7 +515,8 @@ export class Hub {
 	// ── agent summaries ────────────────────────────────────────────────────────
 
 	private agentKeysFor(user: string): string[] {
-		const keys = new Set<string>([...this.registry.keys(), ...this.live.keys()]);
+		// Only registered agents are listed; a connected session that is not in the registry stays hidden.
+		const keys = new Set<string>(this.registry.keys());
 		for (const key of Object.keys(this.store.knownAgents())) if (this.store.isPinned(user, key)) keys.add(key);
 		return [...keys].filter(isValidAgentKey);
 	}
@@ -446,7 +524,7 @@ export class Hub {
 	private async summary(user: string, key: string): Promise<AgentSummary> {
 		const reg = this.registry.get(key);
 		const known = this.store.knownAgents()[key];
-		const live = this.live.get(key);
+		const live = reg ? this.live.get(key) : undefined;
 		const cwd = live?.cwd ?? reg?.cwd ?? known?.cwd;
 		const name = reg?.name ?? known?.name ?? (cwd ? basename(cwd) : key.slice(0, 8));
 		const state: AgentState = live ? (live.status.busy ? "busy" : "idle") : "offline";
@@ -548,6 +626,8 @@ export class Hub {
 
 	private onBridgeConnection(ws: WebSocket): void {
 		let key: string | undefined;
+		// Messages from one bridge are handled strictly in order, even when handling awaits.
+		this.bridgeTails.set(ws, Promise.resolve());
 		ws.on("message", (data) => {
 			let message: BridgeToHub;
 			try {
@@ -555,17 +635,21 @@ export class Hub {
 			} catch {
 				return;
 			}
-			void this.onBridgeMessage(ws, key, message)
-				.then((newKey) => {
-					key = newKey ?? key;
-				})
-				.catch((error) => console.error("[pi-web-ui] bridge message failed:", error));
+			const tail = (this.bridgeTails.get(ws) ?? Promise.resolve()).then(async () => {
+				try {
+					key = (await this.onBridgeMessage(ws, key, message)) ?? key;
+				} catch (error) {
+					console.error("[pi-web-ui] bridge message failed:", error);
+				}
+			});
+			this.bridgeTails.set(ws, tail);
 		});
 		ws.on("pong", () => {
 			const agent = key ? this.live.get(key) : undefined;
 			if (agent && agent.ws === ws) agent.alive = true;
 		});
 		ws.on("close", () => {
+			this.bridgeTails.delete(ws);
 			if (!key) return;
 			const agent = this.live.get(key);
 			if (agent && agent.ws === ws) {
@@ -597,12 +681,18 @@ export class Hub {
 				...(status.busy ? {} : { idleSince: now }),
 				alive: true,
 			});
+			// A session that is not in the team registry is held but not shown or recorded; check
+			// the registry now, because registration happens right at session start.
+			if (!this.registry.has(message.sessionId)) await this.syncRegistry();
 			const reg = this.registry.get(message.sessionId);
-			this.store.rememberAgent(message.sessionId, {
-				name: reg?.name ?? basename(message.cwd),
-				cwd: message.cwd,
-				...(reg ? { registryId: reg.registryId, teams: reg.teams } : {}),
-			});
+			if (reg) {
+				this.store.rememberAgent(message.sessionId, {
+					name: reg.name,
+					cwd: message.cwd,
+					registryId: reg.registryId,
+					teams: reg.teams,
+				});
+			}
 			this.send(ws, { type: "welcome", protocol: PROTOCOL_VERSION });
 			this.scheduleAgents();
 			return message.sessionId;
@@ -624,6 +714,7 @@ export class Hub {
 				return undefined;
 			}
 			case "message": {
+				if (!(await this.recordable(key))) return undefined;
 				if (typeof message.text !== "string" || !message.text.trim()) return undefined;
 				if (message.role !== "user" && message.role !== "assistant" && message.role !== "note") return undefined;
 				const text = message.text.slice(0, 200_000);
@@ -646,11 +737,13 @@ export class Hub {
 				return undefined;
 			}
 			case "tool": {
+				if (!(await this.recordable(key))) return undefined;
 				if (typeof message.label !== "string" || !message.label.trim()) return undefined;
 				await this.appendAndBroadcast(key, { role: "tool", text: message.label.slice(0, 300) });
 				return undefined;
 			}
 			case "image": {
+				if (!(await this.recordable(key))) return undefined;
 				if (typeof message.dataBase64 !== "string") return undefined;
 				const bytes = Buffer.from(message.dataBase64, "base64");
 				const mediaType = sniffImage(bytes);
@@ -672,6 +765,12 @@ export class Hub {
 		}
 	}
 
+	/** Content is stored only for registered agents; an unregistered session may have just registered. */
+	private async recordable(key: string): Promise<boolean> {
+		if (!this.registry.has(key)) await this.syncRegistry();
+		return this.registry.has(key);
+	}
+
 	private sanitizeAuthor(author: unknown): MessageAuthor | undefined {
 		if (!isRecord(author) || typeof author.id !== "string" || typeof author.name !== "string") return undefined;
 		const origin = author.origin === "discord" || author.origin === "terminal" || author.origin === "web" ? author.origin : "other";
@@ -683,7 +782,8 @@ export class Hub {
 	private onBrowserConnection(ws: WebSocket, user: UserInfo): void {
 		const browser: BrowserConn = { ws, user, alive: true };
 		this.browsers.add(browser);
-		this.send(ws, { type: "hello", user, protocol: PROTOCOL_VERSION });
+		const users = Object.fromEntries(Object.entries(this.options.config.users).map(([id, entry]) => [id, entry.displayName]));
+		this.send(ws, { type: "hello", user, protocol: PROTOCOL_VERSION, users });
 		void this.agentsMessage(user.id).then((message) => this.send(ws, message));
 		ws.on("pong", () => {
 			browser.alive = true;
@@ -732,6 +832,7 @@ export class Hub {
 				const text = typeof message.text === "string" ? message.text.trim() : "";
 				if (!key || !text) return;
 				if (text.length > MAX_TEXT_CHARS) return fail(`Message too long (max ${MAX_TEXT_CHARS} characters)`);
+				if (!this.registry.has(key)) return fail("Unknown agent");
 				const live = this.live.get(key);
 				if (!live) return fail("This agent is not connected to the web UI");
 

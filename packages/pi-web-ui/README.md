@@ -14,11 +14,22 @@ bridge does nothing on a machine without one.
 
 ## Setup
 
+Run these from the repository root after `npm install`:
+
 ```bash
-pi-web-ui init --user arnab --name Arnab   # writes ~/.pi/agent/pi-web-ui/config.json (0600), prompts for a password
-pi-web-ui add-user johnny --name Johnny    # more users; re-run to change a password
-pi-web-ui serve                            # run the hub (use a service manager for a long-lived one)
+./node_modules/.bin/pi-web-ui init --user arnab --name Arnab   # writes ~/.pi/agent/pi-web-ui/config.json (0600), prompts for a password
+./node_modules/.bin/pi-web-ui add-user johnny --name Johnny    # more users; re-run to change a password
+./node_modules/.bin/pi-web-ui serve                            # run the hub (use a service manager for a long-lived one)
 ```
+
+Equivalent npm scripts: `npm run init --workspace=pi-web-ui -- --user arnab`,
+`npm run add-user --workspace=pi-web-ui -- johnny`, `npm run serve --workspace=pi-web-ui`.
+
+Do not run a bare `npx pi-web-ui` from outside the repository: the package is
+private, so npx would offer to download an unrelated package of that name from
+the public registry. The paths above never fall back to the registry.
+(`npm link --workspace=pi-web-ui` puts a bare `pi-web-ui` on your PATH, if you
+want one.)
 
 `--password-stdin` reads the password from stdin for scripting. Passwords need
 at least 10 characters and are stored only as scrypt hashes.
@@ -34,9 +45,14 @@ sessions pick it up on their next `/reload`.
   `/web start` reconnects it; `/web status` shows the state.
 - The bridge reconnects quietly if the hub is down, buffers up to 200 messages
   while disconnected, and survives `/reload`.
-- An agent's name and team tags come from the team registry (matched by Pi
-  session id); a session that is not registered still appears while connected,
-  under its directory name.
+- Only agents in the team registry (matched by Pi session id) are shown and
+  recorded, with their registry name and team tags. A session that is not
+  registered stays hidden and nothing it says is stored, until it registers;
+  output from before that is not recovered.
+- An agent that left the registry, is not connected, and has been silent for 30
+  days has its history, images, marks, alias and pins deleted. Registered and
+  connected agents are never pruned. Images of messages trimmed out of the
+  history are deleted with them.
 
 ## Configuration
 
@@ -57,7 +73,11 @@ sessions pick it up on their next `/reload`.
 - `server.secure`: set `true` when the UI is reached over HTTPS so cookies are
   marked `Secure`. The server reads no forwarded headers. It warns when bound
   to a non-loopback address with `secure: false`.
-- Changes to the file take effect after restarting the hub.
+- Reload without restarting: send the hub `SIGHUP` (`systemctl --user reload
+  pi-web-ui`). Users (added, removed, new password) and `history` take effect;
+  a removed user or one with a new password is signed out everywhere. Changes
+  to `server` need a restart and are reported. A config that fails to parse is
+  rejected and the previous one stays in force.
 
 UI-managed state (pins, aliases, read positions, marks, history, images,
 sessions) lives under `state/` in the same directory, mode 0700/0600.
@@ -68,8 +88,11 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   mode 0600). The network listener serves only the web app, the login API, the
   image route, and the browser WebSocket.
 - Login is per-user password with scrypt hashes, `HttpOnly` `SameSite=Strict`
-  session cookies (30 days), and per-username exponential throttling that
-  cannot be bypassed by changing IP. The WebSocket and login require a
+  session cookies (30 days), and a per-username throttle: after a failed
+  attempt that user must wait 3 seconds (attempts during the wait do not extend
+  it), which caps guessing at one try per 3 seconds per account without a long
+  lockout. Keep passwords long and random; the throttle cannot be bypassed by
+  changing IP. The WebSocket and login require a
   same-origin `Origin` header.
 - All markdown (with KaTeX) is sanitized in the browser with DOMPurify under a
   strict Content-Security-Policy (`script-src 'self'`).
@@ -121,6 +144,7 @@ Description=Pi web UI hub
 
 [Service]
 ExecStart=/usr/bin/env node --experimental-strip-types --disable-warning=ExperimentalWarning /path/to/pi-arnab-extensions/packages/pi-web-ui/src/cli.ts serve
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 
 [Install]

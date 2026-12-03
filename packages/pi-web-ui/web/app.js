@@ -70,6 +70,7 @@ function handle(m) {
 	switch (m.type) {
 		case "hello":
 			store.user = m.user;
+			for (const [id, name] of Object.entries(m.users ?? {})) store.users.set(id, name);
 			renderUser();
 			break;
 		case "agents": {

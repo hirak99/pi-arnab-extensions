@@ -15,7 +15,9 @@
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test",
-    "serve": "node --experimental-strip-types src/cli.ts serve"
+    "serve": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts serve",
+    "init": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts init",
+    "add-user": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts add-user"
   },
   "pi": {
     "extensions": [

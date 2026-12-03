@@ -8,19 +8,30 @@ import { mkdtemp, rm } from "node:fs/promises";
 
 import { WebSocket } from "ws";
 
-import { hashPassword } from "../src/auth.ts";
+import { LoginThrottle, hashPassword } from "../src/auth.ts";
 import { DEFAULT_CONFIG, webUiPaths } from "../src/config.ts";
+import type { WebUiConfig } from "../src/config.ts";
 import { Hub } from "../src/hub/hub.ts";
 import type { BridgeToHub, ChatMessage, HubToBridge, HubToBrowser, Mark } from "../src/protocol.ts";
 import { KEY, KEY2, PNG, agentOf, agentsMsg, fixture, login, openBridge, openBrowser } from "./helpers.ts";
 import type { Fixture } from "./helpers.ts";
 
 test("login sets a hardened cookie, throttles brute force, and logout revokes the session", async () => {
-	const fx = await fixture();
+	let now = 1_000_000;
+	const fx = await fixture(undefined, undefined, { throttle: new LoginThrottle(() => now) });
 	try {
 		const bad = await login(fx, "arnab", "wrong-password");
 		assert.equal(bad.status, 401);
 		assert.equal((await login(fx, "nobody", "x")).status, 401);
+
+		// The same user must wait three seconds after a failure, even with the right password.
+		const tooSoon = await login(fx);
+		assert.equal(tooSoon.status, 429);
+		assert.equal(tooSoon.body.retryAfter, 3);
+		assert.equal(tooSoon.cookie, undefined);
+		now += 2999;
+		assert.equal((await login(fx)).status, 429, "refused attempts do not extend the wait");
+		now += 1;
 		const good = await login(fx);
 		assert.equal(good.status, 200);
 		assert.equal(good.body.user.displayName, "Arnab");
@@ -41,10 +52,12 @@ test("login sets a hardened cookie, throttles brute force, and logout revokes th
 		await fetch(`${fx.base}/api/logout`, { method: "POST", headers: { Cookie: good.cookie ?? "" } });
 		assert.equal((await fetch(`${fx.base}/api/me`, { headers: { Cookie: good.cookie ?? "" } })).status, 401);
 
-		for (let i = 0; i < 5; i++) await login(fx, "johnny", "nope-nope-nope");
-		const locked = await login(fx, "johnny", "johnny-password");
-		assert.equal(locked.status, 429);
-		assert.ok(locked.body.retryAfter >= 1);
+		// Another user is unaffected, and repeated failures never grow the wait beyond three seconds.
+		for (let i = 0; i < 12; i++) {
+			assert.equal((await login(fx, "johnny", "nope-nope-nope")).status, 401);
+			now += 3000;
+		}
+		assert.equal((await login(fx, "johnny", "johnny-password")).status, 200);
 
 		const wrongType = await fetch(`${fx.base}/api/login`, { method: "POST", headers: { "Content-Type": "text/plain" }, body: "x" });
 		assert.equal(wrongType.status, 415);
@@ -138,6 +151,7 @@ test("the browser socket requires a session and a same-origin Origin header", as
 		const browser = await openBrowser(fx, cookie ?? "");
 		const hello = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "hello" }> => m.type === "hello");
 		assert.equal(hello.user.id, "arnab");
+		assert.deepEqual(hello.users, { arnab: "Arnab", johnny: "Johnny" }, "names of all users, to label marks set by others");
 		browser.close();
 	} finally {
 		await fx.cleanup();
@@ -451,6 +465,52 @@ test("replying to a normal message quotes it cut at a word boundary, and clears 
 		assert.equal((second as Extract<HubToBridge, { type: "prompt" }>).replyTo?.title, "Short answer.");
 		bridge.close();
 		arnab.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("reloading the config applies user changes live and signs out removed or re-passworded users", async () => {
+	let now = 5_000_000;
+	const fx = await fixture(undefined, undefined, { throttle: new LoginThrottle(() => now) });
+	try {
+		const johnny = await login(fx, "johnny");
+		const arnab = await login(fx, "arnab");
+		const johnnySocket = await openBrowser(fx, johnny.cookie ?? "");
+		const arnabSocket = await openBrowser(fx, arnab.cookie ?? "");
+		const johnnyClosed = new Promise<number>((done) => johnnySocket.ws.once("close", (code) => done(code)));
+		const arnabClosed = new Promise<number>((done) => arnabSocket.ws.once("close", (code) => done(code)));
+
+		const current = (fx.hub as any).options.config as WebUiConfig;
+		const result = await fx.hub.reloadConfig({
+			...current,
+			server: { ...current.server, port: current.server.port + 1 },
+			users: {
+				arnab: { displayName: "Arnab", passwordHash: await hashPassword("a-brand-new-password") },
+				carol: { displayName: "Carol", passwordHash: await hashPassword("carol-password") },
+			},
+			history: { maxMessagesPerAgent: 75 },
+		});
+		assert.deepEqual(result, { added: ["carol"], removed: ["johnny"], passwordChanged: ["arnab"], restartRequired: true });
+		assert.equal(await johnnyClosed, 4003);
+		assert.equal(await arnabClosed, 4003);
+
+		// Old sessions are gone; removed user cannot log in; the new password and new user work.
+		assert.equal((await fetch(`${fx.base}/api/me`, { headers: { Cookie: johnny.cookie ?? "" } })).status, 401);
+		assert.equal((await fetch(`${fx.base}/api/me`, { headers: { Cookie: arnab.cookie ?? "" } })).status, 401);
+		assert.equal((await login(fx, "johnny", "johnny-password")).status, 401);
+		assert.equal((await login(fx, "arnab", "arnab-password")).status, 401);
+		now += 3000;
+		assert.equal((await login(fx, "carol", "carol-password")).status, 200);
+		assert.equal((await login(fx, "arnab", "a-brand-new-password")).status, 200);
+
+		// The listener keeps working: the running port is retained, not the unapplied one.
+		assert.equal(((fx.hub as any).options.config as WebUiConfig).server.port, current.server.port);
+		assert.equal(((fx.hub as any).options.config as WebUiConfig).history.maxMessagesPerAgent, 75);
+
+		// A reload that changes nothing reports nothing.
+		const same = await fx.hub.reloadConfig((fx.hub as any).options.config);
+		assert.deepEqual(same, { added: [], removed: [], passwordChanged: [], restartRequired: false });
 	} finally {
 		await fx.cleanup();
 	}

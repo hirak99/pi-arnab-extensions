@@ -50,20 +50,42 @@ test("sessions expire, persist hashed tokens, and can be destroyed", async () =>
 	}
 });
 
-test("login throttle starts after five failures, grows, and resets on success", () => {
-	let now = 0;
+test("a failed login makes the same user wait three seconds, with no escalation or long lockout", () => {
+	let now = 1_000_000;
 	const throttle = new LoginThrottle(() => now);
-	for (let i = 0; i < 4; i++) throttle.recordFailure("Arnab");
 	assert.equal(throttle.retryAfterMs("arnab"), 0);
-	throttle.recordFailure("arnab");
-	assert.equal(throttle.retryAfterMs("ARNAB"), 1000);
+	throttle.recordFailure("Arnab");
+	assert.equal(throttle.retryAfterMs("ARNAB"), 3000, "case-insensitive");
+	assert.equal(throttle.retryAfterMs("someone-else"), 0, "other users are unaffected");
 	now += 1000;
-	assert.equal(throttle.retryAfterMs("arnab"), 0);
-	throttle.recordFailure("arnab");
 	assert.equal(throttle.retryAfterMs("arnab"), 2000);
+	now += 2000;
+	assert.equal(throttle.retryAfterMs("arnab"), 0, "allowed again after three seconds");
+
+	// Repeated failures never grow the wait.
+	for (let i = 0; i < 50; i++) {
+		throttle.recordFailure("arnab");
+		now += 3000;
+		assert.equal(throttle.retryAfterMs("arnab"), 0);
+	}
+	throttle.recordFailure("arnab");
+	assert.equal(throttle.retryAfterMs("arnab"), 3000);
 	throttle.recordSuccess("arnab");
 	assert.equal(throttle.retryAfterMs("arnab"), 0);
-	assert.equal(throttle.retryAfterMs("someone-else"), 0);
+});
+
+test("refused attempts during the wait do not extend it", () => {
+	let now = 0;
+	const throttle = new LoginThrottle(() => now);
+	throttle.recordFailure("arnab");
+	// The hub refuses attempts while throttled without recording another failure, so an
+	// attacker hammering the account cannot keep the real user waiting past three seconds.
+	for (let i = 0; i < 10; i++) {
+		now += 200;
+		assert.ok(throttle.retryAfterMs("arnab") > 0);
+	}
+	now += 1000;
+	assert.equal(throttle.retryAfterMs("arnab"), 0);
 });
 
 test("config validation fills defaults and rejects malformed input precisely", async () => {

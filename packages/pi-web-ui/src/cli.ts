@@ -26,7 +26,8 @@ const USAGE = `pi-web-ui: password-protected web UI for Pi agents
 Usage:
   pi-web-ui init [--user <id>] [--name <display name>]   create a starter config with a first user
   pi-web-ui add-user <id> [--name <display name>]        add a user, or change a user's password
-  pi-web-ui serve                                         run the hub (foreground; use a service manager)
+  pi-web-ui serve                                         run the hub (foreground; use a service manager;
+                                                          SIGHUP reloads users and history size)
 
 Options for init and add-user:
   --password-stdin    read the password from stdin instead of prompting
@@ -122,7 +123,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 				const password = await readPassword(parsed, io, id);
 				config.users[id] = { displayName: name, passwordHash: await hashPassword(password) };
 				await saveConfig(paths.config, config);
-				io.out(`${existing ? "Updated" : "Added"} user "${id}". A running hub picks this up after a restart.\n`);
+				io.out(`${existing ? "Updated" : "Added"} user "${id}". A running hub picks this up on SIGHUP (systemctl --user reload pi-web-ui) or after a restart.\n`);
 				return 0;
 			}
 			case "serve": {
@@ -136,6 +137,21 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 				const hub = new Hub({ config, paths, registry: teamRegistrySource() });
 				await hub.start();
 				io.out(`pi-web-ui listening on http://${config.server.host}:${hub.port}/ (agents connect via ${hub.socketPath})\n`);
+				const reload = async (): Promise<void> => {
+					try {
+						const result = await hub.reloadConfig(await loadConfig(paths.config));
+						const parts = [
+							result.added.length ? `added ${result.added.join(", ")}` : "",
+							result.removed.length ? `removed ${result.removed.join(", ")} (signed out)` : "",
+							result.passwordChanged.length ? `new password for ${result.passwordChanged.join(", ")} (signed out)` : "",
+						].filter(Boolean);
+						io.out(`Config reloaded${parts.length ? `: ${parts.join("; ")}` : ""}.\n`);
+						if (result.restartRequired) io.err("server.host, server.port or server.secure changed; restart the hub to apply them.\n");
+					} catch (error) {
+						io.err(`Config reload failed, keeping the previous config: ${error instanceof Error ? error.message : String(error)}\n`);
+					}
+				};
+				process.on("SIGHUP", () => void reload());
 				await new Promise<void>((resolveStop) => {
 					const stop = (): void => resolveStop();
 					process.once("SIGINT", stop);

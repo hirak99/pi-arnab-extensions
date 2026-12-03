@@ -125,13 +125,18 @@ export class SessionStore {
 	}
 }
 
+/** After a failed login the same username must wait this long before trying again. */
+export const LOGIN_RETRY_MS = 3000;
+
 /**
- * Per-username login throttle: after five consecutive failures further attempts
- * are refused for an exponentially growing delay (1s, 2s, 4s … capped at 15 min).
- * Keyed by username, not IP, because the server must not trust forwarded headers.
+ * Per-username login throttle: after a failed attempt, further attempts for the
+ * same username are refused for three seconds. That caps guessing at one try per
+ * three seconds per account without ever locking the real user out for long;
+ * refused attempts do not extend the wait. Keyed by username, not IP, because
+ * the server must not trust forwarded headers.
  */
 export class LoginThrottle {
-	private failures = new Map<string, { count: number; until: number }>();
+	private blockedUntil = new Map<string, number>();
 	private readonly now: () => number;
 
 	constructor(now: () => number = Date.now) {
@@ -140,21 +145,19 @@ export class LoginThrottle {
 
 	/** Milliseconds the caller must still wait, or 0 when an attempt is allowed. */
 	retryAfterMs(user: string): number {
-		const entry = this.failures.get(user.toLowerCase());
-		return entry ? Math.max(0, entry.until - this.now()) : 0;
+		const until = this.blockedUntil.get(user.toLowerCase());
+		return until === undefined ? 0 : Math.max(0, until - this.now());
 	}
 
 	recordFailure(user: string): void {
-		const key = user.toLowerCase();
-		const count = (this.failures.get(key)?.count ?? 0) + 1;
-		const delay = count >= 5 ? Math.min(1000 * 2 ** (count - 5), 15 * 60 * 1000) : 0;
-		this.failures.set(key, { count, until: this.now() + delay });
-		if (this.failures.size > 1000) {
-			for (const [name, value] of this.failures) if (value.until <= this.now()) this.failures.delete(name);
+		const now = this.now();
+		this.blockedUntil.set(user.toLowerCase(), now + LOGIN_RETRY_MS);
+		if (this.blockedUntil.size > 1000) {
+			for (const [name, until] of this.blockedUntil) if (until <= now) this.blockedUntil.delete(name);
 		}
 	}
 
 	recordSuccess(user: string): void {
-		this.failures.delete(user.toLowerCase());
+		this.blockedUntil.delete(user.toLowerCase());
 	}
 }
