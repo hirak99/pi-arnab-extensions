@@ -857,3 +857,20 @@ test("status item lists from a bridge are bounded and cleaned before they reach 
 		await fx.cleanup();
 	}
 });
+
+test("board card previews keep line breaks so the browser can render the markdown", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const bridge = await openBridge(fx);
+		bridge.send({ type: "flag", requestId: "r1", kind: "flag", title: "Check $\\alpha$", details: "- one\n- two\n\n$$x$$", to: ["arnab"] } satisfies BridgeToHub);
+		arnab.send({ type: "open", agentKey: KEY });
+		const marks = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((x) => x.title === "Check $\\alpha$"));
+		const card = marks.marks.find((x) => x.title === "Check $\\alpha$");
+		assert.equal(card?.preview, "- one\n- two\n\n$$x$$");
+		arnab.close();
+		bridge.close();
+	} finally {
+		await fx.cleanup();
+	}
+});

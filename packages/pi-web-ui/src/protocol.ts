@@ -79,7 +79,7 @@ export interface Mark {
 	messageId: string;
 	kind: MarkKind;
 	title: string;
-	/** Short preview of the marked message, shown on the board. */
+	/** Start of the marked message as markdown (line breaks kept), shown on the board. */
 	preview: string;
 	/** Web user id, or "agent" for tag-created marks. */
 	by: string;

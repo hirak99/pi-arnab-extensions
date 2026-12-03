@@ -26,7 +26,7 @@ import type {
 	MessageAuthor,
 	UserInfo,
 } from "../protocol.ts";
-import { HubStore, STALE_AGENT_TTL_MS, isValidAgentKey, previewOf, replyExcerpt } from "./store.ts";
+import { HubStore, STALE_AGENT_TTL_MS, cardPreviewOf, isValidAgentKey, previewOf, replyExcerpt } from "./store.ts";
 import type { RegistryAgent, RegistrySource } from "./registry.ts";
 
 const COOKIE_NAME = "pi_web_session";
@@ -831,7 +831,7 @@ export class Hub {
 			messageId: stored.id,
 			kind: request.kind,
 			title,
-			preview: previewOf(stored.text),
+			preview: cardPreviewOf(stored.text),
 			by: "agent",
 			to: recipients.ids,
 		});
@@ -966,13 +966,13 @@ export class Hub {
 				if (message.on) {
 					const target = await this.store.getMessage(key, message.messageId);
 					if (!target) return fail("Message not found");
-					const preview = previewOf(target.text);
+					const flat = previewOf(target.text);
 					this.store.addMark({
 						agentKey: key,
 						messageId: target.id,
 						kind: message.kind,
-						title: message.kind === "bookmark" ? preview.slice(0, 80) || "Bookmark" : preview.slice(0, 80) || "Highlight",
-						preview,
+						title: message.kind === "bookmark" ? flat.slice(0, 80) || "Bookmark" : flat.slice(0, 80) || "Highlight",
+						preview: cardPreviewOf(target.text),
 						by: user.id,
 						...(message.kind === "bookmark" ? { owner: user.id } : {}),
 					});

@@ -27,7 +27,10 @@ export const CLEARED_TTL_MS = 24 * 60 * 60 * 1000;
 export const STALE_AGENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** `lastSeen` is persisted only when it moves by more than this, so idle polling does not rewrite the file. */
 const LAST_SEEN_PERSIST_MS = 60 * 60 * 1000;
+/** Flat one-line previews (reply quotes, titles of marks made from a message). */
 const PREVIEW_CHARS = 160;
+/** Board cards show the start of the message as markdown, so line breaks are kept and the limit is higher. */
+const CARD_PREVIEW_CHARS = 500;
 
 export function isValidAgentKey(key: unknown): key is string {
 	return typeof key === "string" && AGENT_KEY.test(key);
@@ -68,11 +71,13 @@ function emptyState(): PersistedState {
 	return { marks: [], users: {}, aliases: {}, agents: {} };
 }
 
+const TAG_LINE = /^\s{0,3}\[(Review Needed|Highlight)\]/i;
+
 /** One line of body text with the [Review Needed]/[Highlight] tag lines removed. */
 function flattenBody(text: string): string {
 	return text
 		.split(/\r?\n/)
-		.filter((line) => !/^\s{0,3}\[(Review Needed|Highlight)\]/i.test(line))
+		.filter((line) => !TAG_LINE.test(line))
 		.join(" ")
 		.replace(/\s+/g, " ")
 		.trim();
@@ -81,6 +86,28 @@ function flattenBody(text: string): string {
 export function previewOf(text: string): string {
 	const flat = flattenBody(text);
 	return flat.length > PREVIEW_CHARS ? `${flat.slice(0, PREVIEW_CHARS - 1)}…` : flat;
+}
+
+/**
+ * The start of a message as markdown for a board card: line breaks stay, so lists, code and
+ * display math keep their shape. A long message is cut at a line or word boundary, and before
+ * a `$$` that the cut would leave open.
+ */
+export function cardPreviewOf(text: string): string {
+	const body = text
+		.split(/\r?\n/)
+		.filter((line) => !TAG_LINE.test(line))
+		.join("\n")
+		.replace(/\n{3,}/g, "\n\n")
+		.trim();
+	if (body.length <= CARD_PREVIEW_CHARS) return body;
+	let head = body.slice(0, CARD_PREVIEW_CHARS);
+	const floor = CARD_PREVIEW_CHARS * 0.6;
+	const lineBreak = head.lastIndexOf("\n");
+	const space = head.lastIndexOf(" ");
+	head = head.slice(0, lineBreak > floor ? lineBreak : space > floor ? space : head.length);
+	if ((head.match(/\$\$/g) ?? []).length % 2 === 1) head = head.slice(0, head.lastIndexOf("$$"));
+	return `${head.trimEnd()}…`;
 }
 
 /** Quote shown as `[Re: …]` when replying to an unmarked message: cut at a word boundary. */
