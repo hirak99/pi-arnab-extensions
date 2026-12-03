@@ -9,6 +9,7 @@ const COMMANDS = [
 	{ name: "/model", args: "[name]", help: "Show, list, or switch the model" },
 	{ name: "/thinking", args: "[level]", help: "Show or set the thinking level" },
 	{ name: "/reload", args: "", help: "Reload extensions, skills, and context files" },
+	{ name: "/compact", args: "[instructions]", help: "Compact the conversation to free context (agent must be idle)" },
 	{ name: "/stop", args: "", help: "Interrupt the agent's current work" },
 	{ name: "/help", args: "", help: "List available commands" },
 ];

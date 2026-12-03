@@ -126,6 +126,10 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   amber ring is an idle agent waiting on running subagents, whose tokens are
   still being spent. Background jobs and watchers are plain processes and do
   not change the dot. The colours are CSS variables at the top of `styles.css`.
+- **Compaction**: while Pi compacts the conversation, started by `/compact`,
+  by the context filling up, or in the terminal, the agent shows as working with
+  "compacting context…" and the chat gets a note when it starts and when it ends
+  or fails. Compaction spends tokens, so it is not shown as idle.
 - **Status bar**: idle/busy and current tool, running jobs, watchers and
   subagents, model and thinking level, context usage. Tapping the jobs,
   watchers or subagents pill opens a list of what is running (name, how long,
@@ -196,7 +200,9 @@ Cleared tab for 24 hours. Nobody is required to clear anything.
 ## Slash commands in the web chat
 
 Handled by the bridge and never sent to the model: `/model [list [filter]|<name>]`,
-`/thinking [level]`, `/reload` (queued while busy), `/stop`, `/help`. An unknown
+`/thinking [level]`, `/reload` (queued while busy), `/compact [instructions]`
+(refused while the agent is working, because Pi's compaction would interrupt the
+turn), `/stop` (also cancels a running compaction), `/help`. An unknown
 `/command` is rejected. Paths such as `/home/me/x` and messages with a leading
 space are ordinary text. Discord keeps its `!` commands.
 
