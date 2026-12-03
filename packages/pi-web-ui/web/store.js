@@ -12,6 +12,7 @@ export const store = {
 	loadingOlder: false,
 	loaded: false,
 	filters: { team: "All", needs: false, unread: false, q: "" },
+	mutedOpen: false, // the sidebar's Muted section is expanded
 	quote: null, // { messageId, title, flagged }
 	clearFlagOnReply: true,
 	expanded: new Set(), // message ids the user unfolded

@@ -44,6 +44,15 @@ aside { background:var(--panel); border-right:1px solid var(--line); overflow:au
 .agent:hover { background:var(--panel2); }
 .agent.sel { background:var(--accent-bg); border-left-color:var(--accent); }
 .agent.flagged { border-left-color:var(--flag); }
+.ctl { display:flex; flex-direction:column; align-items:center; gap:6px; }
+.mute { color:var(--muted); opacity:0; cursor:pointer; font-size:12px; filter:grayscale(1); }
+.agent:hover .mute { opacity:.7; } .agent.muted .mute { opacity:1; filter:none; }
+@media (hover:none) { .agent .mute { opacity:.35; } .agent.muted .mute { opacity:1; } }
+.agent.muted { opacity:.6; }
+.agent.muted.sel, .agent.muted:hover { opacity:.9; }
+.mutedhead { cursor:pointer; padding-top:12px; user-select:none; display:flex; align-items:center; gap:6px; }
+.mutedhead:hover { color:var(--text); }
+.mutebtn { filter:grayscale(1); opacity:.7; } .mutebtn.on { filter:none; opacity:1; }
 .pin { color:var(--muted); opacity:0; cursor:pointer; font-size:12px; margin-top:2px; filter:grayscale(1); }
 .agent:hover .pin { opacity:.7; } .agent.pinned .pin { opacity:1; filter:none; }
 @media (hover:none) { .agent .pin { opacity:.35; } .agent.pinned .pin { opacity:1; } }

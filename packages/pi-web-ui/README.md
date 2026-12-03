@@ -113,6 +113,14 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   Team chips filter by the registry's team tags. `⚑ Needs you` shows agents
   with open flags; `● Unread` shows agents with unread replies. Aliases are
   UI-only and the original name is always shown too.
+- **Mute**: the 🔕 button on a sidebar row (or beside the agent's name in the
+  chat header) silences that agent's unread dots for you only. The agent moves
+  to a collapsed "Muted" section at the bottom of the sidebar (it opens by
+  itself when you search, use `⚑ Needs you`, or have a muted agent selected).
+  Muting does not hide open reviews or highlights: their chips, `⚑ Needs you`
+  and the tab-title count keep working, and the section header shows the
+  open-review count. Talking to a muted agent does not unmute it. It is stored
+  per person on the hub.
 - **Status bar**: idle/busy and current tool, running jobs, watchers and
   subagents, model and thinking level, context usage.
 - **Phones**: scrolling the chat down folds the header, status bar and tabs away

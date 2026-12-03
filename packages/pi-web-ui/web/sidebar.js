@@ -32,9 +32,9 @@ function row(a) {
 		a.watches > 0 ? `<span class="chip" title="${a.watches} watcher${a.watches === 1 ? "" : "s"}">👀 ${a.watches}</span>` : "",
 		a.subagents > 0 ? `<span class="chip" title="${a.subagents} subagent${a.subagents === 1 ? "" : "s"}">🤖 ${a.subagents}</span>` : "",
 	].join("");
-	const cls = ["agent", a.key === store.selected ? "sel" : "", a.flags > 0 ? "flagged" : "", a.pinned ? "pinned" : ""].join(" ");
+	const cls = ["agent", a.key === store.selected ? "sel" : "", a.flags > 0 ? "flagged" : "", a.pinned ? "pinned" : "", a.muted ? "muted" : ""].join(" ");
 	return `<div class="${cls}" data-key="${esc(a.key)}">
-		<span class="pin" title="${a.pinned ? "Unpin" : "Pin to top"}">📌</span><div class="dot ${esc(a.state)}" title="${esc(a.state)}"></div>
+		<span class="ctl"><span class="pin" title="${a.pinned ? "Unpin" : "Pin to top"}">📌</span><span class="mute" title="${a.muted ? "Unmute" : "Mute unread dots"}">🔕</span></span><div class="dot ${esc(a.state)}" title="${esc(a.state)}"></div>
 		<div><div class="alias${unread ? " unread" : ""}">${esc(label(a))}${unread ? '<span class="udot"></span>' : ""}</div>
 		<div class="orig">${esc(a.name)}</div><div class="line2 ${line.cls ?? ""}">${esc(line.text)}</div></div>
 		<div class="chips">${chips}</div></div>`;
@@ -43,11 +43,22 @@ function row(a) {
 export function renderSidebar() {
 	const sort = (x, y) => label(x).toLowerCase().localeCompare(label(y).toLowerCase());
 	const list = store.agents.filter(visible).sort(sort);
-	const pinned = list.filter((a) => a.pinned);
-	const rest = list.filter((a) => !a.pinned);
+	// Muted agents leave the main list for a collapsed section at the bottom. Their open
+	// reviews and highlights still count (chips, Needs you, the tab title), so the section
+	// header shows them too, and it opens by itself when something there is being looked for.
+	const muted = list.filter((a) => a.muted);
+	const active = list.filter((a) => !a.muted);
+	const pinned = active.filter((a) => a.pinned);
+	const rest = active.filter((a) => !a.pinned);
 	let html = "";
 	if (pinned.length) html += `<div class="section">Pinned</div>${pinned.map(row).join("")}`;
 	if (rest.length) html += (pinned.length ? '<div class="section">Agents</div>' : "") + rest.map(row).join("");
+	if (muted.length) {
+		const flags = muted.reduce((n, a) => n + (a.flags > 0 ? 1 : 0), 0);
+		const open = store.mutedOpen || store.filters.needs || store.filters.q.trim() !== "" || muted.some((a) => a.key === store.selected);
+		const badge = flags > 0 ? ` <span class="chip flag">⚑ ${flags}</span>` : "";
+		html += `<div class="section mutedhead" data-muted-toggle="1">${open ? "▾" : "▸"} Muted · ${muted.length}${badge}</div>${open ? muted.map(row).join("") : ""}`;
+	}
 	$("agentlist").innerHTML = html || '<div class="empty">No agents match these filters.</div>';
 	$("count").textContent = `${list.length} of ${store.agents.length} agents`;
 
@@ -73,6 +84,10 @@ export function initSidebar() {
 			store.filters.team = team.dataset.team;
 			return renderSidebar();
 		}
+		if (e.target.closest("[data-muted-toggle]")) {
+			store.mutedOpen = !store.mutedOpen;
+			return renderSidebar();
+		}
 		const flag = e.target.closest("[data-f]");
 		if (flag) {
 			store.filters[flag.dataset.f] = !store.filters[flag.dataset.f];
@@ -81,6 +96,11 @@ export function initSidebar() {
 		const row = e.target.closest(".agent");
 		if (!row) return;
 		const key = row.dataset.key;
+		if (e.target.closest(".mute")) {
+			const agent = store.agents.find((a) => a.key === key);
+			if (agent) send({ type: "mute", agentKey: key, on: !agent.muted });
+			return;
+		}
 		if (e.target.closest(".pin")) {
 			const agent = store.agents.find((a) => a.key === key);
 			if (agent) send({ type: "pin", agentKey: key, on: !agent.pinned });
