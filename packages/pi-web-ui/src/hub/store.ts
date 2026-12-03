@@ -43,6 +43,8 @@ export interface KnownAgent {
 
 interface UserPrefs {
 	pins: string[];
+	/** Agents this user muted (unread is silenced); absent in older state files. */
+	muted?: string[];
 	lastRead: Record<string, number>;
 }
 
@@ -457,6 +459,19 @@ export class HubStore {
 		return this.state.users[user]?.pins.includes(key) ?? false;
 	}
 
+	isMuted(user: string, key: string): boolean {
+		return this.state.users[user]?.muted?.includes(key) ?? false;
+	}
+
+	setMuted(user: string, key: string, on: boolean): void {
+		const prefs = this.prefs(user);
+		const muted = prefs.muted ?? [];
+		const has = muted.includes(key);
+		if (on === has) return;
+		prefs.muted = on ? [...muted, key] : muted.filter((entry) => entry !== key);
+		this.touch();
+	}
+
 	setPinned(user: string, key: string, on: boolean): void {
 		const prefs = this.prefs(user);
 		const has = prefs.pins.includes(key);
@@ -526,7 +541,7 @@ export class HubStore {
 		return candidates.length ? Math.max(...candidates) : undefined;
 	}
 
-	/** Deletes everything stored for an agent: history, images, marks, alias, pins and read positions. */
+	/** Deletes everything stored for an agent: history, images, marks, alias, pins, mutes and read positions. */
 	async pruneAgent(key: string): Promise<void> {
 		const messages = await this.history(key);
 		const images = messages.flatMap((m) => (m.image ? [m.image.id] : []));
@@ -540,6 +555,7 @@ export class HubStore {
 		this.state.marks = this.state.marks.filter((mark) => mark.agentKey !== key);
 		for (const prefs of Object.values(this.state.users)) {
 			prefs.pins = prefs.pins.filter((pin) => pin !== key);
+			if (prefs.muted) prefs.muted = prefs.muted.filter((entry) => entry !== key);
 			delete prefs.lastRead[key];
 		}
 		this.touch();

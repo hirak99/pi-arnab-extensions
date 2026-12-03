@@ -154,6 +154,11 @@ export interface AgentSummary {
 	highlights: number;
 	unread: number;
 	pinned: boolean;
+	/**
+	 * Muted by this user: `unread` is reported as 0. Open reviews and highlights still
+	 * count, and muting survives the user talking to the agent.
+	 */
+	muted?: boolean;
 }
 
 // ─── Bridge <-> hub ──────────────────────────────────────────────────────────
@@ -241,6 +246,7 @@ export type BrowserToHub =
 	| { type: "mark"; agentKey: string; messageId: string; kind: "bookmark" | "highlight"; on: boolean }
 	| { type: "clearMark"; markId: string }
 	| { type: "pin"; agentKey: string; on: boolean }
+	| { type: "mute"; agentKey: string; on: boolean }
 	| { type: "alias"; agentKey: string; alias: string }
 	| { type: "read"; agentKey: string; upToSeq: number };
 

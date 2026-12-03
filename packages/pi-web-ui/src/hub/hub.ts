@@ -529,6 +529,7 @@ export class Hub {
 		const name = reg?.name ?? known?.name ?? (cwd ? basename(cwd) : key.slice(0, 8));
 		const state: AgentState = live ? (live.status.busy ? "busy" : "idle") : "offline";
 		const flags = this.store.flagSummary(key, user);
+		const muted = this.store.isMuted(user, key);
 		const lastMessageAt = await this.store.lastMessageAt(key);
 		const alias = this.store.alias(key);
 		const status = live?.status;
@@ -553,8 +554,9 @@ export class Hub {
 			flags: flags.flags,
 			...(flags.flagTitle !== undefined ? { flagTitle: flags.flagTitle } : {}),
 			highlights: flags.highlights,
-			unread: await this.store.unread(user, key),
+			unread: muted ? 0 : await this.store.unread(user, key),
 			pinned: this.store.isPinned(user, key),
+			...(muted ? { muted: true } : {}),
 		};
 	}
 
@@ -953,6 +955,13 @@ export class Hub {
 				const key = keyOf(message.agentKey);
 				if (!key) return;
 				this.store.setPinned(user.id, key, Boolean(message.on));
+				this.send(browser.ws, await this.agentsMessage(user.id));
+				return;
+			}
+			case "mute": {
+				const key = keyOf(message.agentKey);
+				if (!key) return;
+				this.store.setMuted(user.id, key, Boolean(message.on));
 				this.send(browser.ws, await this.agentsMessage(user.id));
 				return;
 			}

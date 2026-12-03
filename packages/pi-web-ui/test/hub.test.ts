@@ -742,3 +742,53 @@ test("with a single user, the addressee may be omitted and defaults to them", as
 		await fx.cleanup();
 	}
 });
+
+test("muting is per person, silences unread only, and survives talking to the agent and a restart", async () => {
+	let fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const johnny = await openBrowser(fx, (await login(fx, "johnny")).cookie ?? "");
+		const bridge = await openBridge(fx);
+		for (let i = 1; i <= 2; i++) bridge.send({ type: "message", role: "assistant", text: `reply ${i}` } satisfies BridgeToHub);
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.unread === 2);
+
+		// Muting zeroes this user's unread and nobody else's.
+		arnab.send({ type: "mute", agentKey: KEY, on: true });
+		const muted = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.muted === true);
+		assert.equal(agentOf(muted)?.unread, 0);
+		const others = await johnny.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.unread === 2);
+		assert.equal(agentOf(others)?.muted, undefined);
+
+		// Reviews and highlights still count while muted; new replies stay silent.
+		await postCard(bridge, "flag", "Still needs you", undefined, ["all"]);
+		await postCard(bridge, "highlight", "Still shown", undefined, ["all"]);
+		bridge.send({ type: "message", role: "assistant", text: "another reply" } satisfies BridgeToHub);
+		const counted = await arnab.waitFor(
+			(m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.flags === 1 && agentOf(m)?.highlights === 1,
+		);
+		assert.deepEqual([agentOf(counted)?.muted, agentOf(counted)?.unread], [true, 0]);
+
+		// Talking to a muted agent does not unmute it.
+		arnab.send({ type: "send", agentKey: KEY, text: "hello there" });
+		await bridge.waitFor((m): m is Extract<HubToBridge, { type: "prompt" }> => m.type === "prompt" && m.text === "hello there");
+		arnab.send({ type: "pin", agentKey: KEY, on: true });
+		const afterTalk = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.pinned === true);
+		assert.equal(agentOf(afterTalk)?.muted, true);
+
+		await fx.hub.store.flush();
+		bridge.close();
+		arnab.close();
+		johnny.close();
+		fx = await fx.restart();
+		const again = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		assert.equal(agentOf(await again.waitFor(agentsMsg))?.muted, true, "persisted");
+
+		// Unmuting brings the real unread count back.
+		again.send({ type: "mute", agentKey: KEY, on: false });
+		const back = await again.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.muted === undefined && (agentOf(m)?.unread ?? 0) > 0);
+		assert.ok((agentOf(back)?.unread ?? 0) >= 3);
+		again.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
