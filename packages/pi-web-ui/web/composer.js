@@ -82,8 +82,15 @@ function submit() {
 	renderQuote();
 }
 
+/** Phones and tablets have no Shift+Enter, so there Enter adds a line and the Send button sends. */
+const touchKeyboard = () => window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+
 export function initComposer() {
 	const input = $("input");
+	if (touchKeyboard()) {
+		const hint = document.querySelector(".hint");
+		if (hint) hint.innerHTML = "<kbd>Enter</kbd> adds a new line; tap <b>Send</b> to send. Type <kbd>/</kbd> for commands.";
+	}
 	input.addEventListener("input", () => {
 		menuIndex = 0;
 		renderMenu();
@@ -104,7 +111,7 @@ export function initComposer() {
 			e.preventDefault();
 			return pick(menuIndex);
 		}
-		if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+		if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !touchKeyboard()) {
 			e.preventDefault();
 			submit();
 		}
