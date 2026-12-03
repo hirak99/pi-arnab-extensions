@@ -1,4 +1,5 @@
 // Agent list: search, team/status filters, pinned section, rows.
+import { titleFor, waitingText } from "./running.js";
 import { store, send, selectAgent } from "./store.js";
 import { esc, dur } from "./render.js";
 
@@ -18,7 +19,7 @@ function secondLine(a) {
 	if (a.flags > 0) return { cls: "flag", text: `⚑ ${a.flagTitle || "Needs review"}` };
 	if (a.state === "offline") return { text: "offline" };
 	if (a.state === "busy") return { text: a.activity || "working…" };
-	if (a.state === "waiting") return { text: `waiting on ${a.subagents} subagent${a.subagents === 1 ? "" : "s"}` };
+	if (a.state === "waiting") return { text: waitingText(a) };
 	if (a.unread > 0) return { text: `${a.unread} new${a.lastMessageAt ? ` · ${dur(a.lastMessageAt)} ago` : ""}` };
 	return { text: a.idleSince ? `idle ${dur(a.idleSince)}` : "idle" };
 }
@@ -29,9 +30,9 @@ function row(a) {
 	const chips = [
 		a.flags > 0 ? `<span class="chip flag">⚑ ${a.flags}</span>` : "",
 		a.highlights > 0 ? `<span class="chip star">★ ${a.highlights}</span>` : "",
-		a.jobs > 0 ? `<span class="chip" title="${a.jobs} background job${a.jobs === 1 ? "" : "s"}">🧵 ${a.jobs}</span>` : "",
-		a.watches > 0 ? `<span class="chip" title="${a.watches} watcher${a.watches === 1 ? "" : "s"}">👀 ${a.watches}</span>` : "",
-		a.subagents > 0 ? `<span class="chip" title="${a.subagents} subagent${a.subagents === 1 ? "" : "s"}">🤖 ${a.subagents}</span>` : "",
+		a.jobs > 0 ? `<span class="chip" title="${esc(titleFor(a, "jobs"))}">🧵 ${a.jobs}</span>` : "",
+		a.watches > 0 ? `<span class="chip" title="${esc(titleFor(a, "watches"))}">👀 ${a.watches}</span>` : "",
+		a.subagents > 0 ? `<span class="chip" title="${esc(titleFor(a, "subagents"))}">🤖 ${a.subagents}</span>` : "",
 	].join("");
 	const cls = ["agent", a.key === store.selected ? "sel" : "", a.flags > 0 ? "flagged" : "", a.pinned ? "pinned" : "", a.muted ? "muted" : ""].join(" ");
 	return `<div class="${cls}" data-key="${esc(a.key)}">

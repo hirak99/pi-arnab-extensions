@@ -127,7 +127,14 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   still being spent. Background jobs and watchers are plain processes and do
   not change the dot. The colours are CSS variables at the top of `styles.css`.
 - **Status bar**: idle/busy and current tool, running jobs, watchers and
-  subagents, model and thinking level, context usage.
+  subagents, model and thinking level, context usage. Tapping the jobs,
+  watchers or subagents pill opens a list of what is running (name, how long,
+  and for subagents their type and tokens used so far, cache reads excluded);
+  hovering a pill or a sidebar chip shows the same as a tooltip. The "waiting"
+  state names the subagents. Lists keep at most 10 items per kind and show
+  "…and N more" beyond that. Watcher commands are never sent, only name, mode
+  and interval. Jobs and watchers are named by the `pi-background-jobs` and
+  `pi-watch` status APIs; subagents by the `subagents:*` events.
 - **Phones**: scrolling the chat down folds the header, status bar and tabs away
   and leaves a slim line with the agent's name, state and open reviews;
   scrolling up, reaching the top, or tapping the slim line brings them back.

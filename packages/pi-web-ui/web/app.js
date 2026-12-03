@@ -7,6 +7,7 @@ import { initBoard, renderBoard, renderTabs } from "./board.js";
 import { initComposer, renderComposer } from "./composer.js";
 import { initViewport } from "./viewport.js";
 import { initReading } from "./reading.js";
+import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, itemsOf } from "./running.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -30,17 +31,24 @@ function renderChatHeader() {
 		: '<h1 class="orig">No agent selected</h1>';
 }
 
+/** A status pill; tappable (opens the list of what is running) when the hub sent names. */
+function runPill(a, kind, extra, text) {
+	const tappable = itemsOf(a, kind).length > 0;
+	const attrs = tappable ? ` data-run="${kind}" role="button" tabindex="0" aria-expanded="${store.runOpen === kind}"` : "";
+	return `<span class="pill${extra ? ` ${extra}` : ""}${tappable ? " run" : ""}${store.runOpen === kind ? " open" : ""}"${attrs} title="${esc(titleFor(a, kind))}">${esc(text)}</span>`;
+}
+
 function renderStatus() {
 	const a = selectedAgent();
 	const pills = [];
 	if (a) {
 		if (a.state === "busy") pills.push(`<span class="pill busy">● Working${a.activity ? ` · ${esc(a.activity)}` : ""}</span>`);
-		else if (a.state === "waiting") pills.push(`<span class="pill waiting">◌ Waiting on ${a.subagents} subagent${a.subagents === 1 ? "" : "s"}</span>`);
+		else if (a.state === "waiting") pills.push(runPill(a, "subagents", "waiting", `◌ ${waitingText(a).replace(/^waiting/, "Waiting")}`));
 		else if (a.state === "idle") pills.push(`<span class="pill idle">● Idle${a.idleSince ? ` · ${esc(dur(a.idleSince))}` : ""}</span>`);
 		else pills.push('<span class="pill">● Offline</span>');
-		if (a.jobs > 0) pills.push(`<span class="pill">🧵 ${a.jobs} job${a.jobs === 1 ? "" : "s"}</span>`);
-		if (a.watches > 0) pills.push(`<span class="pill">👀 ${a.watches} watcher${a.watches === 1 ? "" : "s"}</span>`);
-		if (a.subagents > 0) pills.push(`<span class="pill">🤖 ${a.subagents} subagent${a.subagents === 1 ? "" : "s"}</span>`);
+		for (const kind of ["jobs", "watches", "subagents"]) {
+			if (a[KINDS[kind].count] > 0) pills.push(runPill(a, kind, "", `${KINDS[kind].icon} ${countText(a, kind)}`));
+		}
 		if (a.model) pills.push(`<span class="pill">${esc(a.model)}${a.thinking ? ` · thinking: ${esc(a.thinking)}` : ""}</span>`);
 		if (typeof a.contextPercent === "number") {
 			const p = Math.max(0, Math.min(100, Math.round(a.contextPercent)));
@@ -48,6 +56,7 @@ function renderStatus() {
 		}
 	}
 	$("status").innerHTML = pills.join("");
+	renderRunlist();
 }
 
 function renderTitle() {
@@ -239,6 +248,7 @@ function wire() {
 	initComposer();
 	initViewport();
 	initReading();
+	initRunning(renderStatus);
 	on("select", () => {
 		renderAll();
 	});
