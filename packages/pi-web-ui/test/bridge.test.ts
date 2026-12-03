@@ -427,7 +427,9 @@ test("review, highlight and user-list tools post cards, explain mistakes, and th
 			const description = fake.tools.get(name).description as string;
 			assert.match(description, /asks to be tagged/);
 			assert.match(description, /\(id: …\)/);
-			assert.match(description, /Typing @name in a message notifies no one/);
+			assert.match(description, /Never type @name to notify someone/);
+			assert.match(description, /do not repeat its content in your reply/);
+			assert.match(description, /do not explain how tagging works/);
 		}
 		const [rule] = fake.tools.get("web_highlight").promptGuidelines as string[];
 		assert.match(rule ?? "", /^Use web_highlight, or web_request_review .* tag, ping or notify them/);
@@ -441,12 +443,14 @@ test("review, highlight and user-list tools post cards, explain mistakes, and th
 		const review = await fake.tools.get("web_request_review").execute("1", { title: "Ship it?", details: "All green.", to: ["arnab"] }, undefined, undefined, ctx);
 		assert.equal(review.details.ok, true);
 		assert.match(review.content[0].text, /\[Re: Ship it\?\]/);
+		assert.match(review.content[0].text, /already sees the card .* do not repeat it/);
 		const card = await browser.waitFor(messageWith("[Review Needed] Ship it?\nAll green."));
 		assert.equal(card.message.role, "assistant");
 		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.flags === 1);
 
 		const highlight = await fake.tools.get("web_highlight").execute("2", { title: "Best run", to: ["all"] }, undefined, undefined, ctx);
 		assert.equal(highlight.details.ok, true);
+		assert.match(highlight.content[0].text, /already sees the card .* do not repeat it/);
 		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.highlights === 1);
 
 		const bad = await fake.tools.get("web_request_review").execute("3", { title: "x", to: ["nobody"] }, undefined, undefined, ctx);
