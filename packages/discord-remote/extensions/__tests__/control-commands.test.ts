@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   CONTROL_COMMANDS,
+  createControlCommands,
   isControlMessage,
   resolveModel,
   runControlMessage,
@@ -152,7 +153,11 @@ describe("!reload and !status", () => {
   it("distinguishes immediate and queued reloads", async () => {
     expect(await runControlMessage("!reload", makeEnv())).toBe("🔄 Reloading…");
     const queued = makeEnv({ requestReload: () => "queued" });
-    expect(await runControlMessage("!reload", queued)).toContain("queued");
+    const reply = await runControlMessage("!reload", queued);
+    expect(reply).toContain("queued");
+    // The interrupt hint must be rendered, not left as a template placeholder.
+    expect(reply).toContain("`!!`");
+    expect(reply).not.toContain("${");
   });
 
   it("returns status lines", async () => {
@@ -166,5 +171,46 @@ describe("resolveModel", () => {
     expect(resolveModel(MODELS, "claude-opus-5-5")).toEqual({ model: MODELS[1] });
     expect(resolveModel(MODELS, "sonnet")).toEqual({ model: MODELS[0] });
     expect(resolveModel(MODELS, "")).toHaveProperty("error");
+  });
+});
+
+describe("slash-prefixed registry (web UI)", () => {
+  const WEB = createControlCommands({ prefix: "/", interrupt: "stop", include: ["help", "model", "thinking", "reload", "interrupt"] });
+  const run = (text: string, env = makeEnv()) => runControlMessage(text, env, WEB, "/");
+
+  it("recognises only a plain command word right after the slash", () => {
+    expect(isControlMessage("/model", "/")).toBe(true);
+    expect(isControlMessage("/thinking high", "/")).toBe(true);
+    expect(isControlMessage("/home/me/file.txt is broken", "/")).toBe(false);
+    expect(isControlMessage("/ model", "/")).toBe(false);
+    expect(isControlMessage(" /model", "/")).toBe(false);
+    expect(isControlMessage("see /model", "/")).toBe(false);
+    expect(isControlMessage("//comment", "/")).toBe(false);
+    expect(isControlMessage("/1abc", "/")).toBe(false);
+  });
+
+  it("uses the slash prefix in usage, help and hints, and omits excluded commands", async () => {
+    const help = await run("/help");
+    expect(help).toContain("`/model [list [filter]|<name>]`");
+    expect(help).toContain("`/stop`");
+    expect(help).not.toContain("!");
+    expect(help).not.toContain("/status");
+    expect(await run("/status")).toContain("Unknown command `/status`");
+    expect(await run("/reload", makeEnv({ requestReload: () => "queued" }))).toContain("`/stop`");
+  });
+
+  it("runs commands through the same environment", async () => {
+    const env = makeEnv();
+    expect(await run("/model opus", env)).toContain("opus");
+    expect(await run("/thinking high", env)).toContain("high");
+    expect(await run("/stop", env)).toBe("🛑 Interrupting…");
+    expect(env.calls).toEqual(["setModel:anthropic/claude-opus-5-5", "setThinking:high", "interrupt"]);
+    expect(await run("/stop", makeEnv({ interrupt: () => false }))).toBe("Nothing is running.");
+  });
+
+  it("refuses model and thinking changes while busy", async () => {
+    const env = makeEnv({ isBusy: () => true });
+    expect(await run("/model opus", env)).toMatch(/busy|running/i);
+    expect(env.calls).toEqual([]);
   });
 });

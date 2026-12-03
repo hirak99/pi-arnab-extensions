@@ -7,7 +7,9 @@
  * else remains an ordinary prompt.
  *
  * Commands live in a registry so `!help` is generated from it and stays
- * accurate as commands are added.
+ * accurate as commands are added. The prefix and the interrupt trigger are
+ * options so other transports (the web UI uses `/` and `/stop`) share the same
+ * commands and resolution logic.
  */
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
@@ -75,20 +77,21 @@ function modelLabel(model: ControlModel): string {
 export function resolveModel(
   models: readonly ControlModel[],
   query: string,
+  listCommand = "!model list",
 ): { model: ControlModel } | { error: string } {
   const q = query.trim().toLowerCase();
-  if (!q) return { error: "Specify a model name; see `!model list`." };
+  if (!q) return { error: `Specify a model name; see \`${listCommand}\`.` };
 
   const exactRef = models.filter((m) => m.ref.toLowerCase() === q);
-  if (exactRef.length === 1) return { model: exactRef[0] };
+  if (exactRef[0] && exactRef.length === 1) return { model: exactRef[0] };
 
   const exactId = models.filter((m) => m.id.toLowerCase() === q);
-  if (exactId.length === 1) return { model: exactId[0] };
+  if (exactId[0] && exactId.length === 1) return { model: exactId[0] };
 
   const pool = exactId.length > 1 ? exactId : models;
   const partial = pool.filter((m) => `${m.ref} ${m.name ?? ""}`.toLowerCase().includes(q));
-  if (partial.length === 1) return { model: partial[0] };
-  if (partial.length === 0) return { error: `No model matches \`${query.trim()}\`; see \`!model list\`.` };
+  if (partial[0] && partial.length === 1) return { model: partial[0] };
+  if (partial.length === 0) return { error: `No model matches \`${query.trim()}\`; see \`${listCommand}\`.` };
 
   const shown = partial.slice(0, MAX_AMBIGUOUS_MATCHES).map((m) => `• ${m.ref}`);
   const more = partial.length - shown.length;
@@ -101,98 +104,126 @@ export function resolveModel(
   };
 }
 
-const status: ControlCommand = {
-  name: "status",
-  usage: "!status",
-  description: "Show model, thinking level, state, session, and working directory",
-  run: (_args, env) => clip(env.statusLines().join("\n")),
-};
+export interface ControlOptions {
+  /** Character(s) that introduce a control message, e.g. `!` or `/`. */
+  prefix: string;
+  /** Trigger of the interrupt command after the prefix (`!` gives `!!`, `stop` gives `/stop`). */
+  interrupt: string;
+  /** Commands to include; defaults to all. */
+  include?: readonly ("help" | "status" | "model" | "thinking" | "reload" | "interrupt")[];
+}
 
-const model: ControlCommand = {
-  name: "model",
-  usage: "!model [list [filter]|<name>]",
-  description: "Show, list, or switch the model for this session",
-  async run(args, env) {
-    const trimmed = args.trim();
-    const current = env.currentModel();
-    if (!trimmed) return `Model: ${current ?? "none selected"}`;
+export const DISCORD_CONTROL_OPTIONS: ControlOptions = { prefix: "!", interrupt: "!" };
 
-    const [first, ...rest] = trimmed.split(/\s+/);
-    if (first.toLowerCase() === "list") {
-      const filter = rest.join(" ").trim().toLowerCase();
-      const models = env
-        .availableModels()
-        .filter((m) => !filter || `${m.ref} ${m.name ?? ""}`.toLowerCase().includes(filter));
-      if (models.length === 0) return filter ? `No models match \`${filter}\`.` : "No models are available.";
-      const lines = models.map((m) => `${m.ref === current ? "▶" : "•"} ${modelLabel(m)}`);
-      return clipLines(lines, (hidden) => `…and ${hidden} more; narrow with \`!model list <filter>\`.`);
-    }
+/** Builds the command registry for a transport. `help` is generated from the result. */
+export function createControlCommands(o: ControlOptions = DISCORD_CONTROL_OPTIONS): ControlCommand[] {
+  const p = o.prefix;
+  const status: ControlCommand = {
+    name: "status",
+    usage: `${p}status`,
+    description: "Show model, thinking level, state, session, and working directory",
+    run: (_args, env) => clip(env.statusLines().join("\n")),
+  };
 
-    if (env.isBusy()) return "⏳ The agent is busy; send `!!` to interrupt first, then change the model.";
-    const resolved = resolveModel(env.availableModels(), trimmed);
-    if ("error" in resolved) return `❌ ${resolved.error}`;
-    if (resolved.model.ref === current) return `Already using ${resolved.model.ref}.`;
-    const ok = await env.setModel(resolved.model);
-    return ok
-      ? `✅ Model set to ${resolved.model.ref} for this session.`
-      : `❌ Could not switch to ${resolved.model.ref}: authentication is not configured for ${resolved.model.provider}.`;
-  },
-};
+  const model: ControlCommand = {
+    name: "model",
+    usage: `${p}model [list [filter]|<name>]`,
+    description: "Show, list, or switch the model for this session",
+    async run(args, env) {
+      const trimmed = args.trim();
+      const current = env.currentModel();
+      if (!trimmed) return `Model: ${current ?? "none selected"}`;
 
-const thinking: ControlCommand = {
-  name: "thinking",
-  usage: `!thinking [${THINKING_LEVELS.join("|")}]`,
-  description: "Show or set the thinking level for this session",
-  run(args, env) {
-    const level = args.trim().toLowerCase();
-    if (!level) return `Thinking level: ${env.currentThinking()}`;
-    if (!(THINKING_LEVELS as readonly string[]).includes(level)) {
-      return `❌ Unknown thinking level \`${level}\`. Choose one of: ${THINKING_LEVELS.join(", ")}.`;
-    }
-    if (env.isBusy()) return "⏳ The agent is busy; send `!!` to interrupt first, then change the thinking level.";
-    const effective = env.setThinking(level);
-    return effective === level
-      ? `✅ Thinking level set to ${effective}.`
-      : `✅ Thinking level set to ${effective} (${level} is not supported by the current model).`;
-  },
-};
+      const [first = "", ...rest] = trimmed.split(/\s+/);
+      if (first.toLowerCase() === "list") {
+        const filter = rest.join(" ").trim().toLowerCase();
+        const models = env
+          .availableModels()
+          .filter((m) => !filter || `${m.ref} ${m.name ?? ""}`.toLowerCase().includes(filter));
+        if (models.length === 0) return filter ? `No models match \`${filter}\`.` : "No models are available.";
+        const lines = models.map((m) => `${m.ref === current ? "▶" : "•"} ${modelLabel(m)}`);
+        return clipLines(lines, (hidden) => `…and ${hidden} more; narrow with \`!model list <filter>\`.`);
+      }
 
-const reload: ControlCommand = {
-  name: "reload",
-  usage: "!reload",
-  description: "Reload extensions, skills, and prompts (waits for the agent to finish if busy)",
-  run(_args, env) {
-    return env.requestReload() === "now"
-      ? "🔄 Reloading…"
-      : "⏳ The agent is busy; reload is queued and will run when it finishes. Send `!!` to interrupt instead.";
-  },
-};
+      if (env.isBusy()) return "⏳ The agent is busy; send `${p}${o.interrupt}` to interrupt first, then change the model.";
+      const resolved = resolveModel(env.availableModels(), trimmed, `${p}model list`);
+      if ("error" in resolved) return `❌ ${resolved.error}`;
+      if (resolved.model.ref === current) return `Already using ${resolved.model.ref}.`;
+      const ok = await env.setModel(resolved.model);
+      return ok
+        ? `✅ Model set to ${resolved.model.ref} for this session.`
+        : `❌ Could not switch to ${resolved.model.ref}: authentication is not configured for ${resolved.model.provider}.`;
+    },
+  };
 
-const interrupt: ControlCommand = {
-  name: "!",
-  usage: "!!",
-  description: "Interrupt the running turn",
-  run: (_args, env) => (env.interrupt() ? "🛑 Interrupting…" : "Nothing is running."),
-};
+  const thinking: ControlCommand = {
+    name: "thinking",
+    usage: `${p}thinking [${THINKING_LEVELS.join("|")}]`,
+    description: "Show or set the thinking level for this session",
+    run(args, env) {
+      const level = args.trim().toLowerCase();
+      if (!level) return `Thinking level: ${env.currentThinking()}`;
+      if (!(THINKING_LEVELS as readonly string[]).includes(level)) {
+        return `❌ Unknown thinking level \`${level}\`. Choose one of: ${THINKING_LEVELS.join(", ")}.`;
+      }
+      if (env.isBusy()) return "⏳ The agent is busy; send `${p}${o.interrupt}` to interrupt first, then change the thinking level.";
+      const effective = env.setThinking(level);
+      return effective === level
+        ? `✅ Thinking level set to ${effective}.`
+        : `✅ Thinking level set to ${effective} (${level} is not supported by the current model).`;
+    },
+  };
 
-const help: ControlCommand = {
-  name: "help",
-  usage: "!help",
-  description: "List control commands",
-  run: (_args, _env, registry) =>
-    [
-      "**Control commands** (handled by the bridge, never sent to the model):",
-      ...registry.map((c) => `• \`${c.usage}\` — ${c.description}`),
-      "Messages starting with `!` that match no command are rejected.",
-    ].join("\n"),
-};
+  const reload: ControlCommand = {
+    name: "reload",
+    usage: `${p}reload`,
+    description: "Reload extensions, skills, and prompts (waits for the agent to finish if busy)",
+    run(_args, env) {
+      return env.requestReload() === "now"
+        ? "🔄 Reloading…"
+        : `⏳ The agent is busy; reload is queued and will run when it finishes. Send \`${p}${o.interrupt}\` to interrupt instead.`;
+    },
+  };
+
+  const interrupt: ControlCommand = {
+    name: o.interrupt,
+    usage: `${p}${o.interrupt}`,
+    description: "Interrupt the running turn",
+    run: (_args, env) => (env.interrupt() ? "🛑 Interrupting…" : "Nothing is running."),
+  };
+
+  const help: ControlCommand = {
+    name: "help",
+    usage: `${p}help`,
+    description: "List control commands",
+    run: (_args, _env, registry) =>
+      [
+        "**Control commands** (handled by the bridge, never sent to the model):",
+        ...registry.map((c) => `• \`${c.usage}\` — ${c.description}`),
+        `Messages starting with \`${p}\` that match no command are rejected.`,
+      ].join("\n"),
+  };
+
+  const all = { help, status, model, thinking, reload, interrupt };
+  const order = ["help", "status", "model", "thinking", "reload", "interrupt"] as const;
+  return order.filter((name) => !o.include || o.include.includes(name)).map((name) => all[name]);
+}
 
 /** Default registry; `!help` is generated from this list, so add new commands here. */
-export const CONTROL_COMMANDS: readonly ControlCommand[] = [help, status, model, thinking, reload, interrupt];
+export const CONTROL_COMMANDS: readonly ControlCommand[] = createControlCommands();
 
-/** True when the message is a control message (first non-space character is `!`). */
-export function isControlMessage(content: string): boolean {
-  return content.trimStart().startsWith("!");
+/**
+ * True when the message is a control message. `!` (Discord) accepts any message
+ * whose first non-space character is `!`. Other prefixes such as `/` are
+ * stricter, because ordinary text like a file path starts with them: the first
+ * word must be the prefix plus a plain name (so `/home/me/x` is a normal
+ * message), and a leading space keeps the message ordinary.
+ */
+export function isControlMessage(content: string, prefix = "!"): boolean {
+  if (prefix === "!") return content.trimStart().startsWith("!");
+  if (!content.startsWith(prefix)) return false;
+  const first = content.slice(prefix.length).split(/\s/, 1)[0] ?? "";
+  return /^[A-Za-z][\w-]*$/.test(first);
 }
 
 /**
@@ -204,16 +235,17 @@ export async function runControlMessage(
   content: string,
   env: ControlEnv,
   registry: readonly ControlCommand[] = CONTROL_COMMANDS,
+  prefix = "!",
 ): Promise<string> {
-  const body = content.trimStart().slice(1);
+  const body = (prefix === "!" ? content.trimStart() : content).slice(prefix.length);
   const match = /^(\S*)\s*([\s\S]*)$/.exec(body);
   const token = (match?.[1] ?? "").toLowerCase();
   const args = match?.[2] ?? "";
   // `!!` leaves a lone "!" token after the prefix is removed.
   const command = registry.find((c) => c.name === token);
   if (!command) {
-    const shown = `!${token}`.slice(0, 40);
-    return `❌ Unknown command \`${shown}\`. Send \`!help\` for the available commands.`;
+    const shown = `${prefix}${token}`.slice(0, 40);
+    return `❌ Unknown command \`${shown}\`. Send \`${prefix}help\` for the available commands.`;
   }
   try {
     return clip(await command.run(args, env, registry));
