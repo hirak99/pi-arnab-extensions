@@ -122,6 +122,9 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   also fold while the message box has focus (the on-screen keyboard leaves
   little room) and return when it loses focus. Send is a ➤ icon, and Stop (a ■
   icon) only appears while the agent is busy.
+- **Copy**: the 📋 button in a message's hover actions (tap the message on a
+  touch screen) copies its markdown as written; a card's `[Review Needed]` or
+  `[Highlight]` label is left out. Images have no copy button.
 - **Chat**: assistant text and tool-call chips, as in Discord; no reasoning
   or tool output. Messages from several people are attributed like Discord:
   the agent sees `[Name (id: user-id)]: …`.

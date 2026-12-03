@@ -34,10 +34,37 @@ function tint(author) {
 	return 1 + (h % 3);
 }
 
-function actionsHtml(marks, star) {
+function actionsHtml(marks, star, copy = true) {
 	return `<div class="actions"><span data-act="bookmark" class="${marks.bookmark ? "on" : ""}" title="${marks.bookmark ? "Remove bookmark" : "Bookmark"}">🔖</span>` +
 		(star ? `<span data-act="highlight" class="${marks.highlight ? "on" : ""}" title="${marks.highlight ? "Remove highlight" : "Highlight"}">★</span>` : "") +
+		(copy ? `<span data-act="copy" title="Copy as markdown">📋</span>` : "") +
 		`<span data-act="quote" title="Quote reply">↩</span></div>`;
+}
+
+/** The message's markdown as written; a card's leading [Review Needed]/[Highlight] label is left out (the UI shows it as a tagline). */
+function markdownOf(m) {
+	return m.text.replace(/^\s{0,3}\[(Review Needed|Highlight)\][ \t]*/i, "");
+}
+
+async function copyText(text) {
+	try {
+		await navigator.clipboard.writeText(text);
+		return true;
+	} catch {
+		// Without the Clipboard API (an insecure origin) fall back to a hidden textarea.
+		const area = document.createElement("textarea");
+		area.value = text;
+		area.setAttribute("readonly", "");
+		area.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+		document.body.appendChild(area);
+		area.select();
+		let ok = false;
+		try {
+			ok = document.execCommand("copy");
+		} catch {}
+		area.remove();
+		return ok;
+	}
 }
 
 function whoHtml(name, m, marks, extra = "") {
@@ -81,7 +108,7 @@ function botHtml(m, marks, newestId) {
 	if (m.role === "image") {
 		const src = `/api/image/${encodeURIComponent(m.image?.id ?? "")}`;
 		const figure = `<figure><img src="${src}" alt="${esc(m.text)}" data-full="${src}">${m.text ? `<figcaption>${esc(m.text)}</figcaption>` : ""}</figure>`;
-		return head + (cls ? `<div class="bubble">${taglineHtml(marks)}${figure}</div>` : figure) + actionsHtml(marks, true) + "</div></div>";
+		return head + (cls ? `<div class="bubble">${taglineHtml(marks)}${figure}</div>` : figure) + actionsHtml(marks, true, false) + "</div></div>";
 	}
 	const foldable = !flagSet && !marks.highlight && m.id !== newestId;
 	const flagbar = flagSet && marks.flag.forYou !== false
@@ -284,6 +311,11 @@ export function initFeed() {
 				case "highlight":
 					send({ type: "mark", agentKey: store.selected, messageId: mid, kind: "highlight", on: !marks.highlight });
 					break;
+				case "copy": {
+					const message = store.messages.find((x) => x.id === mid);
+					if (message) void copyText(markdownOf(message)).then((ok) => toast(ok ? "Copied" : "Could not copy"));
+					break;
+				}
 				case "quote":
 				case "reply":
 					startQuote(mid);
