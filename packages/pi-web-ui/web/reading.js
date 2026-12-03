@@ -1,6 +1,8 @@
 // On phones, fold the top bars away while reading the chat so messages get the space:
 // scrolling down hides them (a slim line with the agent's state stays), and scrolling
-// up, reaching the top, tapping the slim line or switching agent brings them back.
+// up, reaching the top, tapping the slim line or switching agent brings them back. They also
+// fold while the message box has focus (the on-screen keyboard leaves little room), and then
+// stay folded until it loses focus.
 import { on } from "./store.js";
 
 const HIDE_AFTER = 40; // px scrolled down before hiding, so a small wobble does nothing
@@ -23,6 +25,7 @@ export function initReading() {
 	let up = 0;
 	let settleUntil = 0;
 	let lastInput = -Infinity;
+	let typing = false;
 	const touched = () => {
 		lastInput = performance.now();
 	};
@@ -40,7 +43,7 @@ export function initReading() {
 		const delta = top - last;
 		last = top;
 		const now = performance.now();
-		if (!phone.matches || now < settleUntil || now - lastInput > INPUT_WINDOW_MS) return;
+		if (!phone.matches || typing || now < settleUntil || now - lastInput > INPUT_WINDOW_MS) return;
 		if (top < NEAR_TOP) return set(false);
 		if (delta > 0) {
 			up = 0;
@@ -52,6 +55,18 @@ export function initReading() {
 			if (up > SHOW_AFTER) set(false);
 		}
 	}, { passive: true });
+
+	const input = document.getElementById("input");
+	input.addEventListener("focus", () => {
+		if (!phone.matches) return;
+		typing = true;
+		set(true);
+	});
+	input.addEventListener("blur", () => {
+		if (!typing) return;
+		typing = false;
+		set(false);
+	});
 
 	chead.addEventListener("click", () => {
 		if (document.body.classList.contains("reading")) set(false);

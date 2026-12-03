@@ -118,7 +118,9 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
 - **Phones**: scrolling the chat down folds the header, status bar and tabs away
   and leaves a slim line with the agent's name, state and open reviews;
   scrolling up, reaching the top, or tapping the slim line brings them back.
-  Only your own scrolling does this, not new messages or history loading.
+  Only your own scrolling does this, not new messages or history loading. They
+  also fold while the message box has focus (the on-screen keyboard leaves
+  little room) and return when it loses focus.
 - **Chat**: assistant text and tool-call chips, as in Discord; no reasoning
   or tool output. Messages from several people are attributed like Discord:
   the agent sees `[Name (id: user-id)]: …`.
