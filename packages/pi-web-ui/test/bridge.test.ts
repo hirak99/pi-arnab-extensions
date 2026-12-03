@@ -422,6 +422,16 @@ test("review, highlight and user-list tools post cards, explain mistakes, and th
 		const row = fake.tools.get("web_request_review").renderResult({ details: { ok: true } }, { expanded: false, isPartial: false }, theme, { args: { title: "t", details: "Body text" } });
 		assert.match(row.render(200).join("\n"), /✓ posted to the web UI[^\n]*\n\s+Body text/);
 		assert.match(fake.tools.get("web_request_review").description, /\[Re: <title>\]/);
+		// A person's "tag me" has to lead to a tool call, not a typed @name.
+		for (const name of ["web_request_review", "web_highlight"]) {
+			const description = fake.tools.get(name).description as string;
+			assert.match(description, /asks to be tagged/);
+			assert.match(description, /\(id: …\)/);
+			assert.match(description, /Typing @name in a message notifies no one/);
+		}
+		const [rule] = fake.tools.get("web_highlight").promptGuidelines as string[];
+		assert.match(rule ?? "", /^Use web_highlight, or web_request_review .* tag, ping or notify them/);
+		assert.ok(!fake.tools.get("web_request_review").promptGuidelines?.length, "the rule is stated once");
 
 		// Two users are configured, so the addressee is required.
 		const unaddressed = await fake.tools.get("web_request_review").execute("0", { title: "Ship it?" }, undefined, undefined, ctx);

@@ -377,13 +377,22 @@ export default function piWebUi(pi: ExtensionAPI): void {
 				? "Ask the person using the web UI for a decision or review. Posts a card with your title and details in the chat " +
 					"and lists it on their review board until they answer. Their reply arrives as a message that starts with " +
 					"[Re: <title>]. Use it sparingly, only when you need their input to continue or a decision only they can make; " +
-					"for everything else just write your message. `to` names who it is for; it is required when the web UI has more than " +
-					"one user (see web_list_users), and [\"all\"] addresses everyone."
+					"for everything else just write your message. Also use it when a person asks to be tagged or notified about something " +
+					"that needs their decision. `to` names who it is for: their id, shown as `(id: …)` in the prefix of their messages " +
+					"(or see web_list_users). It is required when the web UI has more than one user, and [\"all\"] addresses everyone. " +
+					"Typing @name in a message notifies no one."
 				: "Highlight a key result in the web UI so it stays easy to find: posts a card with your title and details and " +
 					"lists it on the board's Highlights tab. Use it sparingly, for a finished result worth keeping (a table, a " +
-					"number, a conclusion), not for routine progress. `to` names who it is for; it is required when the web UI has more " +
-					"than one user (see web_list_users), and [\"all\"] addresses everyone.",
+					"number, a conclusion), not for routine progress. Also use it when a person asks to be tagged, pinged or notified. " +
+					"`to` names who it is for: their id, shown as `(id: …)` in the prefix of their messages (or see web_list_users). " +
+					"It is required when the web UI has more than one user, and [\"all\"] addresses everyone. " +
+					"Typing @name in a message notifies no one.",
 			promptSnippet: review ? "Ask the web UI user to review or decide something" : "Highlight a key result in the web UI",
+			promptGuidelines: review
+				? []
+				: [
+						"Use web_highlight, or web_request_review when you need their decision, when a web UI user asks you to tag, ping or notify them: pass their id (the value in `(id: …)` in their message prefix) as `to`. Typing @name in a message notifies no one.",
+					],
 			...toolRenderers(name),
 			parameters: Type.Object({
 				title: Type.String({ description: "One-line summary, at most 100 characters. It becomes the card title and the reply tag." }),
