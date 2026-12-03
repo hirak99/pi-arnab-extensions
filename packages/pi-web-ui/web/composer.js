@@ -59,6 +59,8 @@ export function renderComposer() {
 	input.disabled = off;
 	$("sendbtn").disabled = off;
 	$("stop").disabled = off;
+	// On phones Stop only appears while there is something to stop (see styles.css).
+	$("stop").dataset.busy = String(agent?.state === "busy");
 	input.placeholder = !agent ? "Select an agent to start chatting…" : off ? "Agent is offline — messages can't be delivered until it reconnects." : "Message the agent…";
 	renderQuote();
 }
