@@ -27,12 +27,12 @@ export function toolLabel(toolName: string, args: unknown): string {
 
 /**
  * The text the agent receives for a web message, attributed like Discord's
- * `[Name (<id>)]: ...`. A reply to a flagged item is prefixed `[Re: <title>]`.
+ * `[Name (id: <id>)]: ...`. A reply to a flagged item is prefixed `[Re: <title>]`.
  */
 export function formatWebPrompt(prompt: Pick<PromptFromWeb, "author" | "text" | "replyTo">): string {
 	const name = prompt.author.name.replace(/[\r\n\[\]]/g, " ").trim() || prompt.author.id;
 	const id = prompt.author.id.replace(/[^\w.-]/g, "");
-	const attribution = `[${name} (${id})]`;
+	const attribution = `[${name} (id: ${id})]`;
 	const reply = prompt.replyTo ? `[Re: ${excerpt(prompt.replyTo.title.replace(/[\r\n\]]/g, " "))}] ` : "";
 	return `${attribution}: ${reply}${prompt.text}`;
 }

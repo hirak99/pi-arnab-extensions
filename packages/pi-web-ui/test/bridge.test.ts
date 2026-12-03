@@ -14,10 +14,10 @@ import { KEY, KEY2, PNG, agentOf, agentsMsg, fixture, login, openBrowser } from 
 
 test("web prompts are attributed like Discord and replies name the item they answer", () => {
 	const author = { id: "arnab", name: "Arnab", origin: "web" as const };
-	assert.equal(formatWebPrompt({ author, text: "go" }), "[Arnab (arnab)]: go");
-	assert.equal(formatWebPrompt({ author, text: "approved", replyTo: { title: "Spend ]cap" } }), "[Arnab (arnab)]: [Re: Spend cap] approved");
+	assert.equal(formatWebPrompt({ author, text: "go" }), "[Arnab (id: arnab)]: go");
+	assert.equal(formatWebPrompt({ author, text: "approved", replyTo: { title: "Spend ]cap" } }), "[Arnab (id: arnab)]: [Re: Spend cap] approved");
 	// Names cannot forge extra attribution brackets or newlines.
-	assert.equal(formatWebPrompt({ author: { ...author, name: "A]\n[B" }, text: "x" }), "[A   B (arnab)]: x");
+	assert.equal(formatWebPrompt({ author: { ...author, name: "A]\n[B" }, text: "x" }), "[A   B (id: arnab)]: x");
 });
 
 test("foreign user text is classified as Discord or terminal", () => {
@@ -292,13 +292,13 @@ test("web prompts reach the agent attributed, are not echoed back, and the reply
 		await browser.waitFor(messageWith("run the tests"));
 		// The prompt is injected by the bridge; wait for it through the fake.
 		await fake.waitSent(1);
-		assert.equal(fake.sent[0]?.text, "[Arnab (arnab)]: run the tests");
+		assert.equal(fake.sent[0]?.text, "[Arnab (id: arnab)]: run the tests");
 		assert.equal(fake.sent[0]?.options, undefined);
 
 		await fake.fire("agent_start", {}, ctx);
 		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.state === "busy");
 		// Pi reports the injected prompt as a user message; it must not appear twice.
-		await fake.fire("message_end", { message: { role: "user", content: [{ type: "text", text: "[Arnab (arnab)]: run the tests" }] } }, ctx);
+		await fake.fire("message_end", { message: { role: "user", content: [{ type: "text", text: "[Arnab (id: arnab)]: run the tests" }] } }, ctx);
 		await fake.fire("tool_execution_start", { toolName: "read", args: { path: "/a.ts" } }, ctx);
 		await fake.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "All green." }] } }, ctx);
 		const tool = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "tool");

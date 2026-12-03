@@ -117,7 +117,7 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   subagents, model and thinking level, context usage.
 - **Chat**: assistant text and tool-call chips, as in Discord; no reasoning
   or tool output. Messages from several people are attributed like Discord:
-  the agent sees `[Name (id)]: …`.
+  the agent sees `[Name (id: user-id)]: …`.
 - **Signals**, loudest first:
   - **Flag**: the agent calls `web_request_review`. Shows
     `⚑ N` and the title in the sidebar. Replying with the quote button prefixes
