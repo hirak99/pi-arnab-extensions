@@ -61,22 +61,34 @@ function taglineHtml(marks) {
 	return "";
 }
 
+/**
+ * "To:" line above the bubble: the exact tag with its addressees, e.g. `[Review Needed @arnab @johnny]`,
+ * your own id emphasised. Omitted when the item has no addressees or there is only one user.
+ */
+function addrHtml(marks) {
+	const mark = marks.flag ?? marks.highlight;
+	if (!mark?.to?.length || store.userCount < 2) return "";
+	const me = store.user?.id;
+	const who = mark.to.map((id) => `<span${id === me || id === "all" ? ' class="you"' : ""}>@${esc(id)}</span>`).join(" ");
+	return `<div class="addr">[${mark.kind === "flag" ? "Review Needed" : "Highlight"} ${who}]</div>`;
+}
+
 function botHtml(m, marks, newestId) {
 	const flagSet = marks.flag?.state === "set";
 	const cls = flagSet ? "flag" : marks.highlight ? "star" : marks.flag ? "cleared" : "";
 	const name = agentLabel(selectedAgent()) || "agent";
-	const head = `<div class="msg bot ${cls}${store.shownMsg === m.id ? " show" : ""}" data-mid="${esc(m.id)}"><span class="avatar bot">🤖</span><div>` + whoHtml(name, m, marks);
+	const head = `<div class="msg bot ${cls}${store.shownMsg === m.id ? " show" : ""}" data-mid="${esc(m.id)}"><span class="avatar bot">🤖</span><div>` + whoHtml(name, m, marks) + addrHtml(marks);
 	if (m.role === "image") {
 		const src = `/api/image/${encodeURIComponent(m.image?.id ?? "")}`;
 		const figure = `<figure><img src="${src}" alt="${esc(m.text)}" data-full="${src}">${m.text ? `<figcaption>${esc(m.text)}</figcaption>` : ""}</figure>`;
 		return head + (cls ? `<div class="bubble">${taglineHtml(marks)}${figure}</div>` : figure) + actionsHtml(marks, true) + "</div></div>";
 	}
 	const foldable = !flagSet && !marks.highlight && m.id !== newestId;
-	const flagbar = flagSet
+	const flagbar = flagSet && marks.flag.forYou !== false
 		? `<div class="flagbar"><button class="btn pri" data-act="reply">Reply</button><button class="btn" data-act="reviewed" data-mark="${esc(marks.flag.id)}">✓ Reviewed</button><span>open for ${esc(dur(marks.flag.at))}</span></div>`
 		: "";
 	const cleared = marks.flag?.state === "cleared" && !marks.highlight
-		? `<div class="cleared-note">✓ Reviewed by ${esc(nameOf(marks.flag.clearedBy))}${marks.flag.clearedAt ? ` · ${esc(fmtTime(marks.flag.clearedAt))}` : ""}</div>`
+		? `<div class="cleared-note">✓ ${marks.flag.answered ? "Answered" : "Reviewed"} by ${esc(nameOf(marks.flag.clearedBy))}${marks.flag.clearedAt ? ` · ${esc(fmtTime(marks.flag.clearedAt))}` : ""}</div>`
 		: "";
 	return head + `<div class="bubble">${taglineHtml(marks)}<div class="body md"${foldable ? ` data-fold="1" data-id="${esc(m.id)}"` : ""}>${md(m.id, m.text, !!(marks.flag || marks.highlight))}</div>` +
 		(foldable ? '<div class="more" hidden></div>' : "") + flagbar + cleared + `</div>${actionsHtml(marks, true)}</div></div>`;

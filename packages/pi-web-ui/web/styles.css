@@ -131,6 +131,9 @@ main { display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto auto; 
 .bot.star .tagline { color:var(--star); }
 .bot.cleared .bubble { opacity:.72; }
 .bot.cleared .tagline { color:var(--muted); text-decoration:line-through; }
+.addr { font:11px ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--muted); margin:0 0 4px; }
+.addr .you { color:var(--text); font-weight:700; }
+.card .for { font-size:12px; color:var(--muted); margin:2px 0; }
 .flagbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; padding-top:8px; border-top:1px dashed #6b3d17; font-size:13px; color:var(--muted); }
 .btn { border:1px solid var(--line); background:var(--panel2); color:var(--text); border-radius:8px; padding:3px 10px; font-size:12px; }
 .btn:hover { border-color:var(--accent); }

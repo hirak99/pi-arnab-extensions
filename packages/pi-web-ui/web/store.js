@@ -18,6 +18,7 @@ export const store = {
 	shownMsg: null, // message whose hover actions are pinned open (touch)
 	boardTab: "all",
 	users: new Map(), // user id -> display name
+	userCount: 0, // configured users, from the hub (0 until hello)
 	openedKey: null, // agent key the hub was last told to open on this socket
 };
 

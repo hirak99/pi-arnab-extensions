@@ -7,7 +7,9 @@ const $ = (id) => document.getElementById(id);
 
 function marksFor(tab) {
 	const mine = (m) => m.kind !== "bookmark" || !m.owner || !store.user || m.owner === store.user.id;
-	const set = (kind) => store.marks.filter((m) => m.kind === kind && m.state === "set" && mine(m));
+	// Flags and Highlights show what is for you (or everyone); All also shows items addressed to others.
+	const forMe = (m) => m.forYou !== false;
+	const set = (kind) => store.marks.filter((m) => m.kind === kind && m.state === "set" && mine(m) && forMe(m));
 	if (tab === "flags") return set("flag");
 	if (tab === "highlights") return set("highlight");
 	if (tab === "mine") return set("bookmark");
@@ -24,13 +26,15 @@ function card(m) {
 	const msg = store.messages.find((x) => x.id === m.messageId);
 	const thumb = msg?.role === "image" && msg.image ? `<img class="thumb" src="/api/image/${encodeURIComponent(msg.image.id)}" alt="">` : "";
 	let when;
-	if (off) when = `${m.kind === "flag" ? "reviewed" : "removed"} by ${esc(nameOf(m.clearedBy))}${m.clearedAt ? ` · ${esc(fmtTime(m.clearedAt))}` : ""}`;
+	if (off) when = `${m.answered ? "answered" : m.kind === "flag" ? "reviewed" : "removed"} by ${esc(nameOf(m.clearedBy))}${m.clearedAt ? ` · ${esc(fmtTime(m.clearedAt))}` : ""}`;
 	else if (m.kind === "flag") when = `open ${esc(dur(m.at))}`;
 	else when = `${m.by === "agent" ? esc(agentLabel(selectedAgent())) : esc(nameOf(m.by))} · ${esc(fmtTime(m.at))}`;
 	const button = off ? "" : m.kind === "flag"
 		? `<button class="btn" data-clear="${esc(m.id)}">✓ Reviewed</button>`
 		: `<button class="btn" data-clear="${esc(m.id)}">Remove</button>`;
-	return `<div class="card ${cls}${off ? " off" : ""}"><div class="ct">${icon} ${esc(m.title)}</div>` +
+	const names = m.forYou === false && m.to?.length ? m.to.filter((id) => id !== "all").map((id) => nameOf(id)) : [];
+	const forWho = names.length ? `<div class="for">for ${esc(names.join(", "))}</div>` : "";
+	return `<div class="card ${cls}${off ? " off" : ""}"><div class="ct">${icon} ${esc(m.title)}</div>${forWho}` +
 		(m.preview ? `<div>${esc(m.preview)}</div>` : "") + thumb +
 		`<div class="meta"><span>${when}</span><a data-jump="${esc(m.messageId)}">Jump to message</a>${button}</div></div>`;
 }

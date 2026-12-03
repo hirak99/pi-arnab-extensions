@@ -71,6 +71,7 @@ function handle(m) {
 		case "hello":
 			store.user = m.user;
 			for (const [id, name] of Object.entries(m.users ?? {})) store.users.set(id, name);
+			store.userCount = Object.keys(m.users ?? {}).length;
 			renderUser();
 			break;
 		case "agents": {

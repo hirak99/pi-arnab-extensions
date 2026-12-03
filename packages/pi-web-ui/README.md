@@ -147,9 +147,20 @@ all an agent needs; the tool descriptions are the agent's documentation.
 
 The hub validates every request and returns a readable error the agent can fix
 (for example `unknown user id "jhonny"; valid ids: arnab, johnny`). `title` is
-one line of at most 100 characters; `details` at most 20,000. `to` is stored
-with the item; showing and clearing items per addressee is not built yet, so
-for now every user sees every item.
+one line of at most 100 characters; `details` at most 20,000.
+
+`to` says who an item is for. With more than one user it is required (user ids,
+or `["all"]` for everyone); with a single user it may be omitted. Items show a
+muted `[Review Needed @arnab @johnny]` line above the card (your own id in
+bold), and count in the sidebar, `⚑ Needs you` and the Flags and Highlights
+tabs only for the people they are addressed to. The All tab also lists items
+for others, labelled "for Johnny".
+
+Clearing is per person. **Reviewed** or **Remove** hides an item from your own
+lists and counts only; other addressees keep theirs. Replying to a review (the
+quote button, unless you untick "clear flag") answers it for everyone, and
+others see "✓ Answered by Arnab". Each person's cleared items stay on their
+Cleared tab for 24 hours. Nobody is required to clear anything.
 
 ## Slash commands in the web chat
 
