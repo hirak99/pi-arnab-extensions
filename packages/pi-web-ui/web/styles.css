@@ -101,7 +101,7 @@ main { display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto auto; 
 .feed > * { flex:none; }
 .feedempty { margin:auto; color:var(--muted); text-align:center; }
 .older { text-align:center; color:var(--muted); font-size:12px; }
-.msg { display:grid; grid-template-columns:32px minmax(0,1fr); gap:12px; max-width:860px; position:relative; }
+.msg { display:grid; grid-template-columns:32px minmax(0,1fr); gap:12px; position:relative; }
 .msg.flash > div:last-child { animation:flash 1.6s ease-out; border-radius:12px; }
 @keyframes flash { 0%,40% { box-shadow:0 0 0 3px var(--accent); } 100% { box-shadow:0 0 0 3px transparent; } }
 .who { font-size:13px; color:var(--muted); margin-bottom:2px; } .who b { color:var(--text); }
