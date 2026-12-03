@@ -41,7 +41,7 @@ const OWNER_KEY = Symbol.for("pi-web-ui.bridge-owner");
 const WEB_COMMANDS = createControlCommands({
 	prefix: "/",
 	interrupt: "stop",
-	include: ["help", "model", "thinking", "reload", "interrupt"],
+	include: ["help", "model", "thinking", "reload", "compact", "interrupt"],
 });
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -54,6 +54,10 @@ export default function piWebUi(pi: ExtensionAPI): void {
 	let enabled = false;
 	let busy = false;
 	let activity: string | null = null;
+	/** Set from the moment Pi starts compacting until it ends, whatever triggered it. */
+	let compacting = false;
+	/** The /compact command already told the user, so the start event does not say it again. */
+	let compactAnnounced = false;
 	let jobs = 0;
 	let watches = 0;
 	let jobItems: StatusItem[] = [];
@@ -91,9 +95,10 @@ export default function piWebUi(pi: ExtensionAPI): void {
 		} catch {
 			thinking = undefined;
 		}
+		// Compaction spends tokens and can run while no turn is active, so it reads as working.
 		return {
-			busy,
-			activity,
+			busy: working(),
+			activity: compacting ? "compacting context…" : activity,
 			...(model ? { model } : {}),
 			...(thinking ? { thinking } : {}),
 			...(contextPercent !== undefined ? { contextPercent } : {}),
@@ -115,6 +120,9 @@ export default function piWebUi(pi: ExtensionAPI): void {
 	}
 
 	const clip = (value: unknown, max = 80): string => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "");
+
+	/** A turn or a compaction is running. */
+	const working = (): boolean => busy || compacting;
 
 	function pushStatus(): void {
 		client?.sendStatus();
@@ -319,7 +327,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 		const text = formatWebPrompt(prompt);
 		injected.push(text);
 		if (injected.length > 50) injected.shift();
-		if (busy) pi.sendUserMessage(text, { deliverAs: "steer" });
+		if (working()) pi.sendUserMessage(text, { deliverAs: "steer" });
 		else pi.sendUserMessage(text);
 	}
 
@@ -338,7 +346,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 		const ctx = ctxRef;
 		if (!ctx) throw new Error("the session is not ready yet; try again in a moment");
 		return {
-			isBusy: () => busy,
+			isBusy: working,
 			statusLines: () => [],
 			currentModel: () => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
 			availableModels: () =>
@@ -359,17 +367,29 @@ export default function piWebUi(pi: ExtensionAPI): void {
 				return pi.getThinkingLevel();
 			},
 			requestReload: () => {
-				if (busy) {
+				if (working()) {
 					reloadPending = true;
 					return "queued";
 				}
 				dispatchReload();
 				return "now";
 			},
+			// abort() also cancels a running compaction.
 			interrupt: () => {
-				if (!busy) return false;
+				if (!working()) return false;
 				ctx.abort();
 				return true;
+			},
+			compact: (instructions) => {
+				if (working()) return "busy";
+				compactAnnounced = true;
+				ctx.compact({
+					...(instructions ? { customInstructions: instructions } : {}),
+					// Success and failure are reported by the session_compact* events below.
+					onComplete: () => undefined,
+					onError: () => undefined,
+				});
+				return "started";
 			},
 		};
 	}
@@ -624,6 +644,43 @@ export default function piWebUi(pi: ExtensionAPI): void {
 		}
 	});
 
+	// ── compaction ────────────────────────────────────────────────────────────
+	// Handlers must return nothing: a return value would cancel or replace another extension's compaction.
+
+	pi.on("session_before_compact", async (event: AnyCtx) => {
+		compacting = true;
+		if (!compactAnnounced && client) {
+			const why =
+				event?.reason === "threshold" ? " (the context is nearly full)" : event?.reason === "overflow" ? " (the context overflowed; the turn is retried afterwards)" : "";
+			client.send({ type: "message", role: "note", text: `🗜️ Compacting the conversation${why}…` });
+		}
+		compactAnnounced = false;
+		pushStatus();
+	});
+
+	pi.on("session_compact", async (event: AnyCtx) => {
+		endCompaction();
+		const before = Number(event?.compactionEntry?.tokensBefore);
+		const detail = Number.isFinite(before) && before > 0 ? ` (it was ${Math.round(before / 1000)}k tokens)` : "";
+		client?.send({ type: "message", role: "note", text: `✅ Conversation compacted${detail}.` });
+	});
+
+	pi.on("session_compact_failed", async (event: AnyCtx) => {
+		endCompaction();
+		const text = event?.aborted ? "🛑 Compaction cancelled." : `⚠️ ${String(event?.errorMessage ?? "Compaction failed").slice(0, 300)}`;
+		client?.send({ type: "message", role: "note", text });
+	});
+
+	function endCompaction(): void {
+		compacting = false;
+		compactAnnounced = false;
+		pushStatus();
+		if (reloadPending && !busy) {
+			reloadPending = false;
+			dispatchReload();
+		}
+	}
+
 	pi.on("agent_settled", async () => {
 		busy = false;
 		activity = null;
@@ -641,6 +698,8 @@ export default function piWebUi(pi: ExtensionAPI): void {
 		ctxRef = ctx;
 		sessionId = ctx.sessionManager?.getSessionId?.() ?? null;
 		busy = false;
+		compacting = false;
+		compactAnnounced = false;
 		activity = null;
 		// Every root session connects by default when a hub is configured on this
 		// machine; with no config the extension stays inert. /web stop lasts until

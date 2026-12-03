@@ -148,9 +148,15 @@ function fakePi() {
 	const fire = async (name: string, event: any, ctx: any) => {
 		for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
 	};
+	/** Like fire, but returns what each handler returned (a returned value would change Pi's behaviour). */
+	const results = async (name: string, event: any, ctx: any): Promise<unknown[]> => {
+		const out: unknown[] = [];
+		for (const handler of handlers.get(name) ?? []) out.push(await handler(event, ctx));
+		return out;
+	};
 	const waitSent = (count: number): Promise<void> =>
 		sent.length >= count ? Promise.resolve() : new Promise<void>((resolve) => sentWaiters.push({ count, resolve }));
-	return { pi, fire, commands, tools, sent, modelCalls, events, busHandlers, waitSent };
+	return { pi, fire, results, commands, tools, sent, modelCalls, events, busHandlers, waitSent };
 }
 
 function fakeCtx(cwd: string, abort: () => void = () => undefined) {
@@ -556,6 +562,74 @@ test("running jobs, watchers and subagents are reported by name, with subagent t
 		fake.events.emit("subagents:completed", { id: "s1" });
 		const rest = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.subagents === 1);
 		assert.deepEqual(agentOf(rest)?.subagentItems?.map((i) => i.name), ["check the schema"]);
+	});
+});
+
+test("compaction shows as working with a note at the start and the end, whoever started it", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		const note = (pattern: RegExp) => (m: HubToBrowser): m is Extract<HubToBrowser, { type: "message" }> =>
+			m.type === "message" && m.message.role === "note" && pattern.test(m.message.text);
+		const stateIs = (state: string, activity?: string) => (m: HubToBrowser): m is Extract<HubToBrowser, { type: "agents" }> =>
+			agentsMsg(m) && agentOf(m)?.state === state && agentOf(m)?.activity === activity;
+
+		// Automatic compaction while no turn is running: the agent must not look idle.
+		await fake.fire("session_before_compact", { reason: "threshold" }, ctx);
+		await browser.waitFor(note(/Compacting the conversation \(the context is nearly full\)/));
+		await browser.waitFor(stateIs("busy", "compacting context…"));
+		await fake.fire("session_compact", { reason: "threshold", compactionEntry: { tokensBefore: 182000 } }, ctx);
+		await browser.waitFor(note(/Conversation compacted \(it was 182k tokens\)/));
+		await browser.waitFor(stateIs("idle"));
+
+		// A failure and a cancellation both end the working state and say why.
+		await fake.fire("session_before_compact", { reason: "overflow" }, ctx);
+		await browser.waitFor(note(/overflowed/));
+		await fake.fire("session_compact_failed", { reason: "overflow", errorMessage: "Compaction failed: provider error" }, ctx);
+		await browser.waitFor(note(/Compaction failed: provider error/));
+		await browser.waitFor(stateIs("idle"));
+		await fake.fire("session_before_compact", { reason: "manual" }, ctx);
+		await fake.fire("session_compact_failed", { reason: "manual", aborted: true }, ctx);
+		await browser.waitFor(note(/Compaction cancelled/));
+		await browser.waitFor(stateIs("idle"));
+
+		// The handlers never return a value, which would cancel or replace another extension's compaction.
+		assert.deepEqual(await fake.results("session_before_compact", { reason: "manual" }, ctx), [undefined]);
+		assert.deepEqual(await fake.results("session_compact", { compactionEntry: {} }, ctx), [undefined]);
+		assert.deepEqual(await fake.results("session_compact_failed", { aborted: true }, ctx), [undefined]);
+	});
+});
+
+test("/compact starts compaction with optional instructions, refuses while working, and announces once", async () => {
+	const compactCalls: Array<string | undefined> = [];
+	await withExtension(async ({ browser, fake, ctx }) => {
+		let called: (() => void) | undefined;
+		(ctx as any).compact = (options: { customInstructions?: string }) => {
+			compactCalls.push(options.customInstructions);
+			called?.();
+		};
+		const note = (pattern: RegExp) => (m: HubToBrowser): m is Extract<HubToBrowser, { type: "message" }> =>
+			m.type === "message" && m.message.role === "note" && pattern.test(m.message.text);
+
+		browser.send({ type: "send", agentKey: KEY, text: "/compact keep the schema decisions" });
+		await browser.waitFor(note(/Compacting the conversation…/));
+		assert.deepEqual(compactCalls, ["keep the schema decisions"]);
+		// Pi's start event follows; the command already announced it, so no second note.
+		await fake.fire("session_before_compact", { reason: "manual" }, ctx);
+		await fake.fire("session_compact", { reason: "manual", compactionEntry: { tokensBefore: 50000 } }, ctx);
+		await browser.waitFor(note(/Conversation compacted/));
+
+		// While a turn runs, compaction would interrupt it, so the command refuses.
+		await fake.fire("agent_start", {}, ctx);
+		browser.send({ type: "send", agentKey: KEY, text: "/compact" });
+		await browser.waitFor(note(/The agent is busy.*`\/stop`/));
+		assert.equal(compactCalls.length, 1);
+		await fake.fire("agent_settled", {}, ctx);
+
+		// Without instructions, none are passed.
+		const second = new Promise<void>((resolve) => (called = resolve));
+		browser.send({ type: "send", agentKey: KEY, text: "/compact" });
+		await second;
+		assert.deepEqual(compactCalls, ["keep the schema decisions", undefined]);
+		assert.equal(fake.sent.length, 0, "the command never reaches the model");
 	});
 });
 
