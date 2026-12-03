@@ -1,3 +1,4 @@
+import { excerpt } from "../protocol.ts";
 import type { MessageAuthor, PromptFromWeb } from "../protocol.ts";
 
 /** Compact tool chip text for the feed. Only paths are shown; commands and output never are. */
@@ -32,7 +33,7 @@ export function formatWebPrompt(prompt: Pick<PromptFromWeb, "author" | "text" | 
 	const name = prompt.author.name.replace(/[\r\n\[\]]/g, " ").trim() || prompt.author.id;
 	const id = prompt.author.id.replace(/[^\w.-]/g, "");
 	const attribution = `[${name} (${id})]`;
-	const reply = prompt.replyTo ? `[Re: ${prompt.replyTo.title.replace(/[\r\n\]]/g, " ").trim().slice(0, 120)}] ` : "";
+	const reply = prompt.replyTo ? `[Re: ${excerpt(prompt.replyTo.title.replace(/[\r\n\]]/g, " "))}] ` : "";
 	return `${attribution}: ${reply}${prompt.text}`;
 }
 

@@ -96,7 +96,10 @@ test("static files carry security headers and cannot escape the web root", async
 		assert.equal(index.status, 200);
 		assert.match(index.headers.get("content-security-policy") ?? "", /default-src 'self'/);
 		assert.equal(index.headers.get("x-content-type-options"), "nosniff");
-		assert.equal((await fetch(`${fx.base}/app.js`)).headers.get("content-type"), "text/javascript; charset=utf-8");
+		const app = await fetch(`${fx.base}/app.js`);
+		assert.equal(app.headers.get("content-type"), "text/javascript; charset=utf-8");
+		assert.equal(app.headers.get("cache-control"), "no-store", "app files must not be cached, so updates apply at once");
+		assert.equal(index.headers.get("cache-control"), "no-store");
 		assert.equal((await fetch(`${fx.base}/vendor/marked.js`)).status, 200);
 		assert.equal((await fetch(`${fx.base}/vendor/fonts/x.woff2`)).status, 404);
 		assert.equal((await fetch(`${fx.base}/nope.js`)).status, 404);
@@ -415,6 +418,37 @@ test("cleared marks expire after 24 hours while open marks never do", async () =
 		assert.equal(fx.hub.store.getMark(old.id), undefined);
 		assert.deepEqual(fx.hub.store.pruneCleared(now + 400 * 24 * hour), []);
 		assert.equal(fx.hub.store.marksFor(KEY, "arnab", now + 400 * 24 * hour).length, 1);
+		bridge.close();
+		arnab.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("replying to a normal message quotes it cut at a word boundary, and clears nothing", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx)).cookie ?? "");
+		const bridge = await openBridge(fx);
+		arnab.send({ type: "open", agentKey: KEY });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
+		const long = `The caching bug was ${Array.from({ length: 40 }, (_, i) => `detail${i}`).join(" ")} and that is all.`;
+		bridge.send({ type: "message", role: "assistant", text: long } satisfies BridgeToHub);
+		const message = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.text === long);
+		arnab.send({ type: "send", agentKey: KEY, text: "go on", replyToMessageId: message.message.id });
+		const prompt = await bridge.waitFor((m): m is Extract<HubToBridge, { type: "prompt" }> => m.type === "prompt");
+		const title = prompt.replyTo?.title ?? "";
+		assert.ok(title.length <= 120 && title.endsWith("…"), title);
+		assert.ok(long.startsWith(title.slice(0, -1)));
+		assert.equal(long[title.length - 1], " ", "cut at a word boundary");
+		assert.equal(fx.hub.store.flagSummary(KEY).flags, 0);
+
+		// A short message is quoted whole.
+		bridge.send({ type: "message", role: "assistant", text: "Short answer." } satisfies BridgeToHub);
+		const short = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.text === "Short answer.");
+		arnab.send({ type: "send", agentKey: KEY, text: "ok", replyToMessageId: short.message.id });
+		const second = await bridge.next((m) => m.type === "prompt" && m.text === "ok");
+		assert.equal((second as Extract<HubToBridge, { type: "prompt" }>).replyTo?.title, "Short answer.");
 		bridge.close();
 		arnab.close();
 	} finally {

@@ -12,7 +12,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
 import type { WebUiConfig, WebUiPaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
-import { PROTOCOL_VERSION, parseTags } from "../protocol.ts";
+import { PROTOCOL_VERSION, excerpt, parseTags } from "../protocol.ts";
 import type {
 	AgentState,
 	AgentStatus,
@@ -25,7 +25,7 @@ import type {
 	MessageAuthor,
 	UserInfo,
 } from "../protocol.ts";
-import { HubStore, isValidAgentKey, previewOf } from "./store.ts";
+import { HubStore, isValidAgentKey, previewOf, replyExcerpt } from "./store.ts";
 import type { RegistryAgent, RegistrySource } from "./registry.ts";
 
 const COOKIE_NAME = "pi_web_session";
@@ -425,7 +425,11 @@ export class Hub {
 		res.writeHead(200, {
 			"Content-Type": CONTENT_TYPES[extname(file).toLowerCase()] ?? "application/octet-stream",
 			"Content-Length": bytes.length,
-			"Cache-Control": "no-cache",
+			// Cloudflare caches .js/.css by extension and rewrites `no-cache` to a multi-hour
+			// browser lifetime, which leaves browsers on a stale frontend after an update.
+			// The app's own files are tiny, so forbid caching; vendored libraries only change
+			// with npm installs and may be cached.
+			"Cache-Control": this.vendor[path] || path.startsWith("/vendor/") ? "no-cache" : "no-store",
 			...SECURITY_HEADERS,
 		});
 		res.end(req.method === "HEAD" ? undefined : bytes);
@@ -736,7 +740,7 @@ export class Hub {
 					const target = await this.store.getMessage(key, message.replyToMessageId);
 					if (target) {
 						const mark = this.store.marksFor(key, user.id).find((m) => m.messageId === target.id && m.state === "set" && m.kind !== "bookmark");
-						replyTo = { messageId: target.id, title: mark?.title ?? (previewOf(target.text).slice(0, 80) || "message") };
+						replyTo = { messageId: target.id, title: mark?.title ? excerpt(mark.title) : replyExcerpt(target.text) };
 						if (!message.keepMark) {
 							let cleared = false;
 							for (const mark of this.store.marksFor(key, user.id)) {

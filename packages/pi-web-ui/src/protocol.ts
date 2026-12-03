@@ -11,6 +11,23 @@
 
 export const PROTOCOL_VERSION = 1;
 
+/** Longest `[Re: …]` title (ellipsis included) the agent sees when you reply to a message. */
+export const REPLY_TITLE_MAX = 120;
+
+/**
+ * Shortens one line of text to at most `max` characters, cutting at a word
+ * boundary and ending with "…". A hard cut is used only when the first half of
+ * the allowance has no space (for example a long path or URL).
+ */
+export function excerpt(text: string, max = REPLY_TITLE_MAX): string {
+	const flat = text.replace(/\s+/g, " ").trim();
+	if (flat.length <= max) return flat;
+	const window = flat.slice(0, max - 1);
+	const space = window.lastIndexOf(" ");
+	const cut = space >= (max - 1) / 2 ? window.slice(0, space) : window;
+	return `${cut.trimEnd()}…`;
+}
+
 // ─── Chat model ──────────────────────────────────────────────────────────────
 
 export type MessageRole = "user" | "assistant" | "tool" | "note" | "image";

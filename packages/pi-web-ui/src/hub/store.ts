@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, chmod, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 
+import { REPLY_TITLE_MAX, excerpt } from "../protocol.ts";
 import type { ChatMessage, ImageRef, Mark, MarkKind } from "../protocol.ts";
 import type { WebUiPaths } from "../config.ts";
 
@@ -48,14 +49,24 @@ function emptyState(): PersistedState {
 	return { marks: [], users: {}, aliases: {}, agents: {} };
 }
 
-export function previewOf(text: string): string {
-	const flat = text
+/** One line of body text with the [Review Needed]/[Highlight] tag lines removed. */
+function flattenBody(text: string): string {
+	return text
 		.split(/\r?\n/)
 		.filter((line) => !/^\s{0,3}\[(Review Needed|Highlight)\]/i.test(line))
 		.join(" ")
 		.replace(/\s+/g, " ")
 		.trim();
+}
+
+export function previewOf(text: string): string {
+	const flat = flattenBody(text);
 	return flat.length > PREVIEW_CHARS ? `${flat.slice(0, PREVIEW_CHARS - 1)}…` : flat;
+}
+
+/** Quote shown as `[Re: …]` when replying to an unmarked message: cut at a word boundary. */
+export function replyExcerpt(text: string): string {
+	return excerpt(flattenBody(text), REPLY_TITLE_MAX) || "message";
 }
 
 /**
