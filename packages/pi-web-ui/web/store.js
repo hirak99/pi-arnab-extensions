@@ -16,7 +16,7 @@ export const store = {
 	clearFlagOnReply: true,
 	expanded: new Set(), // message ids the user unfolded
 	shownMsg: null, // message whose hover actions are pinned open (touch)
-	boardTab: "flags",
+	boardTab: "all",
 	users: new Map(), // user id -> display name
 	openedKey: null, // agent key the hub was last told to open on this socket
 };

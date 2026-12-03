@@ -99,7 +99,9 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   - **Unread** per user; **Bookmark** 🔖 is private to you.
   - Tags count only at the start of a line, outside code blocks, in assistant
     text. The agent is told about them in one prompt line while connected.
-- **Board** per agent and across agents (Flags / Highlights / Mine / All).
+- **Board** per agent: All (open items), Flags, Highlights, Mine and Cleared.
+  Cleared items (a flag marked Reviewed, a removed highlight or bookmark) stay
+  on the Cleared tab for 24 hours and are then deleted; open items never expire.
 - Long messages fold (> ~14 lines) unless they are flagged, highlighted,
   yours, or images.
 

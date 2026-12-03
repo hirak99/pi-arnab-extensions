@@ -7,6 +7,8 @@ import type { WebUiPaths } from "../config.ts";
 
 const AGENT_KEY = /^[A-Za-z0-9_-]{8,80}$/;
 const MAX_MARKS = 5000;
+/** Cleared marks (reviewed flags, removed highlights/bookmarks) disappear this long after being cleared. */
+export const CLEARED_TTL_MS = 24 * 60 * 60 * 1000;
 const PREVIEW_CHARS = 160;
 
 export function isValidAgentKey(key: unknown): key is string {
@@ -222,9 +224,32 @@ export class HubStore {
 
 	// ── marks ──────────────────────────────────────────────────────────────────
 
-	/** Shared marks plus the viewer's own bookmarks. */
-	marksFor(key: string, viewer: string): Mark[] {
-		return this.state.marks.filter((mark) => mark.agentKey === key && (mark.kind !== "bookmark" || mark.owner === viewer));
+	private expired(mark: Mark, now: number): boolean {
+		if (mark.state !== "cleared") return false;
+		const clearedAt = Date.parse(mark.clearedAt ?? mark.at);
+		return Number.isFinite(clearedAt) && now - clearedAt >= CLEARED_TTL_MS;
+	}
+
+	/** Shared marks plus the viewer's own bookmarks; cleared marks past their retention are never shown. */
+	marksFor(key: string, viewer: string, now = Date.now()): Mark[] {
+		return this.state.marks.filter(
+			(mark) => mark.agentKey === key && (mark.kind !== "bookmark" || mark.owner === viewer) && !this.expired(mark, now),
+		);
+	}
+
+	/** Deletes expired cleared marks and returns the agent keys whose boards changed. */
+	pruneCleared(now = Date.now()): string[] {
+		const affected = new Set<string>();
+		const kept: Mark[] = [];
+		for (const mark of this.state.marks) {
+			if (this.expired(mark, now)) affected.add(mark.agentKey);
+			else kept.push(mark);
+		}
+		if (affected.size > 0) {
+			this.state.marks = kept;
+			this.touch();
+		}
+		return [...affected];
 	}
 
 	/** Open flag count and newest flag title, shared across viewers. */

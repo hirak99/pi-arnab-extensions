@@ -34,6 +34,7 @@ const MAX_TEXT_CHARS = 20_000;
 const MAX_BRIDGE_PAYLOAD = 16 * 1024 * 1024;
 const HEARTBEAT_MS = 20_000;
 const HISTORY_PAGE = 200;
+const PRUNE_INTERVAL_MS = 10 * 60 * 1000;
 const OLDER_PAGE = 100;
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -136,6 +137,7 @@ export class Hub {
 	private heartbeat: NodeJS.Timeout | undefined;
 	private registryTimer: NodeJS.Timeout | undefined;
 	private agentsTimer: NodeJS.Timeout | undefined;
+	private pruneTimer: NodeJS.Timeout | undefined;
 	private stopped = false;
 
 	constructor(options: HubOptions) {
@@ -165,6 +167,7 @@ export class Hub {
 
 	async start(): Promise<void> {
 		await this.store.load();
+		this.store.pruneCleared();
 		await this.sessions.load();
 		await this.refreshRegistry();
 
@@ -213,11 +216,18 @@ export class Hub {
 		this.heartbeat.unref();
 		this.registryTimer = setInterval(() => void this.refreshRegistry(true), this.options.registryPollMs ?? 3000);
 		this.registryTimer.unref();
+		this.pruneTimer = setInterval(() => this.pruneCleared(), PRUNE_INTERVAL_MS);
+		this.pruneTimer.unref();
+	}
+
+	/** Drops cleared marks past their retention and refreshes any board that was showing them. */
+	pruneCleared(now = Date.now()): void {
+		for (const key of this.store.pruneCleared(now)) this.broadcastMarks(key);
 	}
 
 	async stop(): Promise<void> {
 		this.stopped = true;
-		for (const timer of [this.heartbeat, this.registryTimer, this.agentsTimer]) if (timer) clearTimeout(timer);
+		for (const timer of [this.heartbeat, this.registryTimer, this.agentsTimer, this.pruneTimer]) if (timer) clearTimeout(timer);
 		for (const browser of this.browsers) browser.ws.terminate();
 		for (const agent of this.live.values()) agent.ws.terminate();
 		this.browserWss?.close();

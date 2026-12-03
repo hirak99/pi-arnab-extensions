@@ -11,7 +11,8 @@ function marksFor(tab) {
 	if (tab === "flags") return set("flag");
 	if (tab === "highlights") return set("highlight");
 	if (tab === "mine") return set("bookmark");
-	return store.marks.filter(mine);
+	if (tab === "cleared") return store.marks.filter((m) => m.state === "cleared" && mine(m));
+	return store.marks.filter((m) => m.state === "set" && mine(m));
 }
 
 export const boardCount = () => ["flags", "highlights", "mine"].reduce((n, t) => n + marksFor(t).length, 0);
@@ -23,7 +24,7 @@ function card(m) {
 	const msg = store.messages.find((x) => x.id === m.messageId);
 	const thumb = msg?.role === "image" && msg.image ? `<img class="thumb" src="/api/image/${encodeURIComponent(msg.image.id)}" alt="">` : "";
 	let when;
-	if (off) when = `reviewed by ${esc(nameOf(m.clearedBy))}${m.clearedAt ? ` · ${esc(fmtTime(m.clearedAt))}` : ""}`;
+	if (off) when = `${m.kind === "flag" ? "reviewed" : "removed"} by ${esc(nameOf(m.clearedBy))}${m.clearedAt ? ` · ${esc(fmtTime(m.clearedAt))}` : ""}`;
 	else if (m.kind === "flag") when = `open ${esc(dur(m.at))}`;
 	else when = `${m.by === "agent" ? esc(agentLabel(selectedAgent())) : esc(nameOf(m.by))} · ${esc(fmtTime(m.at))}`;
 	const button = off ? "" : m.kind === "flag"
@@ -36,14 +37,17 @@ function card(m) {
 
 export function renderBoard() {
 	const agent = selectedAgent();
-	const tabs = [["flags", "Flags"], ["highlights", "★ Highlights"], ["mine", "🔖 Mine"], ["all", "All"]];
+	const tabs = [["all", "All"], ["flags", "Flags"], ["highlights", "★ Highlights"], ["mine", "🔖 Mine"], ["cleared", "✓ Cleared"]];
 	const tabHtml = tabs.map(([id, text]) => {
 		const n = id === "all" ? "" : ` · ${marksFor(id).length}`;
 		return `<span class="btab${store.boardTab === id ? " on" : ""}" data-tab="${id}">${text}${n}</span>`;
 	}).join("");
-	const list = marksFor(store.boardTab).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-	$("board").innerHTML = `<div class="bhead">Board${agent ? ` · ${esc(agentLabel(agent))}` : ""}</div><div class="btabs">${tabHtml}</div>` +
-		(list.length ? list.map(card).join("") : `<div class="empty">${agent ? "Nothing here yet." : "Select an agent."}</div>`);
+	const when = (m) => Date.parse(store.boardTab === "cleared" ? (m.clearedAt ?? m.at) : m.at);
+	const list = marksFor(store.boardTab).sort((a, b) => when(b) - when(a));
+	const note = store.boardTab === "cleared" ? `<div class="empty">Cleared items disappear after 24 hours.</div>` : "";
+	const empty = store.boardTab === "cleared" ? "Nothing cleared in the last 24 hours." : agent ? "Nothing here yet." : "Select an agent.";
+	$("board").innerHTML = `<div class="bhead">Board${agent ? ` · ${esc(agentLabel(agent))}` : ""}</div><div class="btabs">${tabHtml}</div>` + note +
+		(list.length ? list.map(card).join("") : `<div class="empty">${empty}</div>`);
 	renderTabs();
 }
 

@@ -382,3 +382,42 @@ test("a reconnecting bridge replaces its stale connection, and disconnect marks 
 		await fx.cleanup();
 	}
 });
+
+test("cleared marks expire after 24 hours while open marks never do", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx)).cookie ?? "");
+		const bridge = await openBridge(fx);
+		arnab.send({ type: "open", agentKey: KEY });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
+		bridge.send({ type: "message", role: "assistant", text: "[Review Needed] Old question" } satisfies BridgeToHub);
+		bridge.send({ type: "message", role: "assistant", text: "[Review Needed] Still open" } satisfies BridgeToHub);
+		const both = await arnab.waitFor(
+			(m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.filter((mark) => mark.kind === "flag").length === 2,
+		);
+		const old = both.marks.find((mark) => mark.title === "Old question") as Mark;
+		arnab.send({ type: "clearMark", markId: old.id });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((mark) => mark.id === old.id && mark.state === "cleared"));
+
+		const hour = 60 * 60 * 1000;
+		const now = Date.now();
+		assert.equal(fx.hub.store.marksFor(KEY, "arnab", now + 23 * hour).length, 2, "still visible just before 24h");
+		assert.deepEqual(fx.hub.store.pruneCleared(now + 23 * hour), []);
+
+		// Expiry hides the cleared mark everywhere, even before the physical prune runs.
+		assert.deepEqual(fx.hub.store.marksFor(KEY, "arnab", now + 25 * hour).map((mark) => mark.title), ["Still open"]);
+
+		// The hub prunes, tells viewers of that board, and the open flag survives arbitrarily long.
+		const refreshed = arnab.next((m) => m.type === "marks" && !m.marks.some((mark) => mark.id === old.id));
+		fx.hub.pruneCleared(now + 25 * hour);
+		const after = (await refreshed) as Extract<HubToBrowser, { type: "marks" }>;
+		assert.deepEqual(after.marks.map((mark) => mark.title), ["Still open"]);
+		assert.equal(fx.hub.store.getMark(old.id), undefined);
+		assert.deepEqual(fx.hub.store.pruneCleared(now + 400 * 24 * hour), []);
+		assert.equal(fx.hub.store.marksFor(KEY, "arnab", now + 400 * 24 * hour).length, 1);
+		bridge.close();
+		arnab.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
