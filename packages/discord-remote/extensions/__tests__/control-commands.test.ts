@@ -208,6 +208,24 @@ describe("slash-prefixed registry (web UI)", () => {
     expect(await run("/stop", makeEnv({ interrupt: () => false }))).toBe("Nothing is running.");
   });
 
+  it("offers compact only to transports that ask for it, and never compacts a busy agent", async () => {
+    // Discord's default registry does not include it.
+    expect(createControlCommands().map((c) => c.name)).not.toContain("compact");
+    const withCompact = createControlCommands({ prefix: "/", interrupt: "stop", include: ["help", "compact", "interrupt"] });
+    const runCompact = (text: string, env: ControlEnv) => runControlMessage(text, env, withCompact, "/");
+    expect(await runCompact("/help", makeEnv())).toContain("`/compact [instructions]`");
+
+    const seen: Array<string | undefined> = [];
+    const env = makeEnv({ compact: (instructions) => { seen.push(instructions); return "started"; } });
+    expect(await runCompact("/compact", env)).toContain("Compacting");
+    expect(await runCompact("/compact  keep the schema decisions ", env)).toContain("Compacting");
+    expect(seen).toEqual([undefined, "keep the schema decisions"]);
+
+    const busy = makeEnv({ compact: () => "busy" });
+    expect(await runCompact("/compact", busy)).toContain("`/stop`");
+    expect(await runCompact("/compact", makeEnv())).toBe("Compaction is not available here.");
+  });
+
   it("refuses model and thinking changes while busy", async () => {
     const env = makeEnv({ isBusy: () => true });
     expect(await run("/model opus", env)).toMatch(/busy|running/i);

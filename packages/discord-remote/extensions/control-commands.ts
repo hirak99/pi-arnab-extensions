@@ -41,6 +41,12 @@ export interface ControlEnv {
   requestReload(): "now" | "queued";
   /** Aborts the running turn; false when nothing was running. */
   interrupt(): boolean;
+  /**
+   * Starts compaction of the conversation (optionally with custom instructions). Returns "busy" without
+   * doing anything while the agent is working, because compaction would interrupt the turn.
+   * Only transports that list `compact` in `ControlOptions.include` need to provide it.
+   */
+  compact?(instructions: string | undefined): "started" | "busy";
 }
 
 export interface ControlCommand {
@@ -109,8 +115,8 @@ export interface ControlOptions {
   prefix: string;
   /** Trigger of the interrupt command after the prefix (`!` gives `!!`, `stop` gives `/stop`). */
   interrupt: string;
-  /** Commands to include; defaults to all. */
-  include?: readonly ("help" | "status" | "model" | "thinking" | "reload" | "interrupt")[];
+  /** Commands to include; defaults to all except `compact`, which a transport has to ask for. */
+  include?: readonly ("help" | "status" | "model" | "thinking" | "reload" | "interrupt" | "compact")[];
 }
 
 export const DISCORD_CONTROL_OPTIONS: ControlOptions = { prefix: "!", interrupt: "!" };
@@ -185,6 +191,19 @@ export function createControlCommands(o: ControlOptions = DISCORD_CONTROL_OPTION
     },
   };
 
+  const compact: ControlCommand = {
+    name: "compact",
+    usage: `${p}compact [instructions]`,
+    description: "Compact the conversation to free context (optionally say what to keep); the agent must be idle",
+    run(args, env) {
+      if (!env.compact) return "Compaction is not available here.";
+      const instructions = args.trim() || undefined;
+      return env.compact(instructions) === "started"
+        ? "🗜️ Compacting the conversation…"
+        : `⏳ The agent is busy; send \`${p}${o.interrupt}\` to interrupt first, then compact.`;
+    },
+  };
+
   const interrupt: ControlCommand = {
     name: o.interrupt,
     usage: `${p}${o.interrupt}`,
@@ -204,9 +223,9 @@ export function createControlCommands(o: ControlOptions = DISCORD_CONTROL_OPTION
       ].join("\n"),
   };
 
-  const all = { help, status, model, thinking, reload, interrupt };
-  const order = ["help", "status", "model", "thinking", "reload", "interrupt"] as const;
-  return order.filter((name) => !o.include || o.include.includes(name)).map((name) => all[name]);
+  const all = { help, status, model, thinking, reload, compact, interrupt };
+  const order = ["help", "status", "model", "thinking", "reload", "compact", "interrupt"] as const;
+  return order.filter((name) => (o.include ? o.include.includes(name) : name !== "compact")).map((name) => all[name]);
 }
 
 /** Default registry; `!help` is generated from this list, so add new commands here. */
