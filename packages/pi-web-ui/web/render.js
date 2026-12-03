@@ -132,15 +132,31 @@ function stashMath(text, stash, nonce) {
 	return out + plain(text.slice(last));
 }
 
+/** A title as one line of plain text: emphasis and code markers removed, math left as written. */
+export function plainInline(text) {
+	return String(text ?? "")
+		.replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+		.replace(/(`+)([^`]+?)\1/g, "$2");
+}
+
 /** Markdown (+ KaTeX math) -> sanitized HTML string. */
 export function renderMarkdown(text) {
+	return renderWith(text, false);
+}
+
+/** Inline markdown and math only (no paragraphs or blocks), for one-line titles. */
+export function renderInline(text) {
+	return renderWith(text, true);
+}
+
+function renderWith(text, inline) {
 	const nonce = Math.random().toString(36).slice(2, 10).replace(/[^a-z0-9]/g, "x");
 	const stash = [];
 	let html;
 	try {
-		html = marked.parse(stashMath(String(text ?? ""), stash, nonce), { gfm: true, breaks: true, async: false });
+		html = (inline ? marked.parseInline : marked.parse)(stashMath(String(text ?? ""), stash, nonce), { gfm: true, breaks: true, async: false });
 	} catch {
-		html = `<pre>${esc(text)}</pre>`;
+		html = inline ? esc(text) : `<pre>${esc(text)}</pre>`;
 	}
 	html = html.replace(new RegExp(`zqmath${nonce}n(\\d+)zq`, "g"), (_m, i) => (stash[i] ? texHtml(stash[i].tex, stash[i].display) : ""));
 	return DOMPurify.sanitize(html, PURIFY_CONFIG);

@@ -1,6 +1,6 @@
 // Chat feed: message rendering, marks, folding, scrolling, older-history paging, read cursor.
 import { store, send, emit, nameOf, agentLabel, selectedAgent, toast } from "./store.js";
-import { esc, renderMarkdown, stripTagLine, parseTags, fmtTime, dur } from "./render.js";
+import { esc, renderInline, renderMarkdown, stripTagLine, parseTags, fmtTime, dur } from "./render.js";
 
 const $ = (id) => document.getElementById(id);
 const FOLD_OVER = 320; // fold bubbles taller than this ...
@@ -82,9 +82,9 @@ function userHtml(m, marks) {
 
 function taglineHtml(marks) {
 	const { flag, highlight } = marks;
-	if (flag?.state === "set") return `<div class="tagline">⚑ Review Needed · ${esc(flag.title)}</div>`;
-	if (highlight) return `<div class="tagline">★ Highlight · ${esc(highlight.title)}</div>`;
-	if (flag) return `<div class="tagline">⚑ Review Needed · ${esc(flag.title)}</div>`;
+	if (flag?.state === "set") return `<div class="tagline"><span>⚑ Review Needed · ${renderInline(flag.title)}</span></div>`;
+	if (highlight) return `<div class="tagline"><span>★ Highlight · ${renderInline(highlight.title)}</span></div>`;
+	if (flag) return `<div class="tagline"><span>⚑ Review Needed · ${renderInline(flag.title)}</span></div>`;
 	return "";
 }
 

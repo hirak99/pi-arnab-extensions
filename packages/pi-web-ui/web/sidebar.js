@@ -1,7 +1,7 @@
 // Agent list: search, team/status filters, pinned section, rows.
 import { titleFor, waitingText } from "./running.js";
 import { store, send, selectAgent } from "./store.js";
-import { esc, dur } from "./render.js";
+import { esc, dur, plainInline } from "./render.js";
 
 const label = (a) => a.alias || a.name;
 const $ = (id) => document.getElementById(id);
@@ -16,7 +16,7 @@ function visible(a) {
 }
 
 function secondLine(a) {
-	if (a.flags > 0) return { cls: "flag", text: `⚑ ${a.flagTitle || "Needs review"}` };
+	if (a.flags > 0) return { cls: "flag", text: `⚑ ${plainInline(a.flagTitle) || "Needs review"}` };
 	if (a.state === "offline") return { text: "offline" };
 	if (a.state === "busy") return { text: a.activity || "working…" };
 	if (a.state === "waiting") return { text: waitingText(a) };

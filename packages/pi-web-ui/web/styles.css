@@ -209,6 +209,14 @@ kbd { background:var(--panel2); border:1px solid var(--line); border-radius:4px;
 .card .ct { font-weight:700; display:flex; gap:6px; align-items:center; margin-bottom:3px; }
 .card.flag .ct { color:var(--flag); } .card.star .ct { color:var(--star); } .card.mark .ct { color:var(--mark); }
 .card.off .ct { text-decoration:line-through; }
+.card .ctt { min-width:0; }
+.card .ctt p { margin:0; }
+.card .cardbody { max-height:16em; overflow-y:auto; font-size:13.5px; }
+.card .cardbody.clipped { box-shadow:inset 0 -12px 8px -8px rgba(0,0,0,.7); }
+.card .cardbody > :first-child { margin-top:0; }
+.card .cardbody > :last-child { margin-bottom:0; }
+.card .cardbody pre { font-size:12px; }
+.card .cardbody .katex-display { margin:.4em 0; overflow-x:auto; overflow-y:hidden; }
 .card .meta { font-size:12px; color:var(--muted); display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:6px; }
 .card .thumb { max-height:90px; max-width:100%; border-radius:6px; border:1px solid var(--line); background:var(--code); display:block; margin-top:6px; }
 .card a { color:var(--accent); font-size:12px; text-decoration:none; cursor:pointer; }

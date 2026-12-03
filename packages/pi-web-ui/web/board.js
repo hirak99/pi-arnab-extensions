@@ -1,7 +1,20 @@
 // Board panel (flags, highlights, bookmarks) and the Chat/Board tab bar.
 import { store, send, nameOf, agentLabel, selectedAgent, emit } from "./store.js";
-import { esc, dur, fmtTime } from "./render.js";
+import { esc, dur, fmtTime, renderInline, renderMarkdown } from "./render.js";
 import { jumpTo, onFeedShown } from "./feed.js";
+
+// Cards re-render on every mark or state change; markdown and math are rendered once per text.
+const renderCache = new Map();
+function cached(kind, text) {
+	const key = `${kind}|${text}`;
+	let html = renderCache.get(key);
+	if (html === undefined) {
+		if (renderCache.size > 500) renderCache.clear();
+		html = kind === "i" ? renderInline(text) : renderMarkdown(text);
+		renderCache.set(key, html);
+	}
+	return html;
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -34,8 +47,8 @@ function card(m) {
 		: `<button class="btn" data-clear="${esc(m.id)}">Remove</button>`;
 	const names = m.forYou === false && m.to?.length ? m.to.filter((id) => id !== "all").map((id) => nameOf(id)) : [];
 	const forWho = names.length ? `<div class="for">for ${esc(names.join(", "))}</div>` : "";
-	return `<div class="card ${cls}${off ? " off" : ""}"><div class="ct">${icon} ${esc(m.title)}</div>${forWho}` +
-		(m.preview ? `<div>${esc(m.preview)}</div>` : "") + thumb +
+	return `<div class="card ${cls}${off ? " off" : ""}"><div class="ct">${icon}<span class="ctt">${cached("i", m.title)}</span></div>${forWho}` +
+		(m.preview ? `<div class="md cardbody">${cached("b", m.preview)}</div>` : "") + thumb +
 		`<div class="meta"><span>${when}</span><a data-jump="${esc(m.messageId)}">Jump to message</a>${button}</div></div>`;
 }
 
@@ -55,7 +68,13 @@ export function renderBoard() {
 	renderTabs();
 }
 
+/** Card bodies taller than their box scroll; mark them so a shadow shows there is more. */
+function markClipped() {
+	for (const body of document.querySelectorAll("#board .cardbody")) body.classList.toggle("clipped", body.scrollHeight > body.clientHeight + 1);
+}
+
 export function renderTabs() {
+	markClipped();
 	const board = document.body.classList.contains("show-board");
 	$("tabs").innerHTML = `<button class="tab${board ? "" : " on"}" data-view="chat">Chat</button><button class="tab${board ? " on" : ""}" data-view="board">Board · ${boardCount()}</button>`;
 }
