@@ -1,0 +1,136 @@
+# pi-web-ui
+
+An optional, password-protected web UI for working with several Pi agents at
+once: live chat per agent, a status bar, and three levels of attention
+signals (flags, highlights, bookmarks). It has two parts:
+
+- **Hub** (`pi-web-ui serve`): a long-lived server that serves the web app,
+  owns chat history, and talks to agents. It is not started by any Pi session.
+- **Bridge** (this package's Pi extension): loaded in each Pi session, but
+  inert until that project opts in. It streams the conversation to the hub and
+  injects prompts that arrive from the browser.
+
+Nothing runs unless you configure it: no config file means no server, and no
+opt-in means the bridge does nothing.
+
+## Setup
+
+```bash
+pi-web-ui init --user arnab --name Arnab   # writes ~/.pi/agent/pi-web-ui/config.json (0600), prompts for a password
+pi-web-ui add-user johnny --name Johnny    # more users; re-run to change a password
+pi-web-ui serve                            # run the hub (use a service manager for a long-lived one)
+```
+
+`--password-stdin` reads the password from stdin for scripting. Passwords need
+at least 10 characters and are stored only as scrypt hashes.
+
+Opt a project in by creating `.pi/web-ui.json` in it:
+
+```json
+{ "autoStart": true }
+```
+
+or run `/web start` inside a Pi session (`/web stop`, `/web status`). The
+bridge reconnects quietly if the hub is down, buffers up to 200 messages while
+disconnected, and survives `/reload`.
+
+## Configuration
+
+`~/.pi/agent/pi-web-ui/config.json` (override the directory with
+`PI_WEB_UI_DIR`) is hand-edited and never written by the UI:
+
+```json
+{
+  "server": { "host": "127.0.0.1", "port": 8787, "secure": false },
+  "users": { "arnab": { "displayName": "Arnab", "passwordHash": "scrypt$…" } },
+  "history": { "maxMessagesPerAgent": 2000 }
+}
+```
+
+- `server.host`/`port`: where the browser UI listens. The default is loopback;
+  reach it over an SSH forward, or put an HTTPS front end (Tailscale serve,
+  Cloudflare, a reverse proxy) in front.
+- `server.secure`: set `true` when the UI is reached over HTTPS so cookies are
+  marked `Secure`. The server reads no forwarded headers. It warns when bound
+  to a non-loopback address with `secure: false`.
+- Changes to the file take effect after restarting the hub.
+
+UI-managed state (pins, aliases, read positions, marks, history, images,
+sessions) lives under `state/` in the same directory, mode 0700/0600.
+
+## Security model
+
+- Agents connect to the hub only over a Unix socket (`state/agent.sock`,
+  mode 0600). The network listener serves only the web app, the login API, the
+  image route, and the browser WebSocket.
+- Login is per-user password with scrypt hashes, `HttpOnly` `SameSite=Strict`
+  session cookies (30 days), and per-username exponential throttling that
+  cannot be bypassed by changing IP. The WebSocket and login require a
+  same-origin `Origin` header.
+- All markdown (with KaTeX) is sanitized in the browser with DOMPurify under a
+  strict Content-Security-Policy (`script-src 'self'`).
+- Images enter only through the `web_send_image` tool, are accepted only when
+  the file's bytes are PNG, JPEG, GIF or WebP (no SVG), are capped at 8 MiB,
+  and are served only to signed-in users with a sandboxing CSP.
+- Every signed-in user can chat with every agent. Per-user access control and
+  read-only users are not implemented.
+
+## What you see
+
+- **Sidebar**: pinned agents first, then the rest, each alphabetical by alias.
+  Team chips filter by the registry's team tags. `⚑ Needs you` shows agents
+  with open flags; `● Unread` shows agents with unread replies. Aliases are
+  UI-only and the original name is always shown too.
+- **Status bar**: idle/busy and current tool, running jobs, watchers and
+  subagents, model and thinking level, context usage.
+- **Chat**: assistant text and tool-call chips, as in Discord; no reasoning
+  or tool output. Messages from several people are attributed like Discord:
+  the agent sees `[Name (id)]: …`.
+- **Signals**, loudest first:
+  - **Flag**: the agent starts a line with `[Review Needed] <title>`. Shows
+    `⚑ N` and the title in the sidebar. Replying with the quote button prefixes
+    `[Re: <title>]` and clears the flag (untick to keep it); **Reviewed** clears
+    it without a reply.
+  - **Highlight**: `[Highlight] <title>`, shown as `★ N`.
+  - **Unread** per user; **Bookmark** 🔖 is private to you.
+  - Tags count only at the start of a line, outside code blocks, in assistant
+    text. The agent is told about them in one prompt line while connected.
+- **Board** per agent and across agents (Flags / Highlights / Mine / All).
+- Long messages fold (> ~14 lines) unless they are flagged, highlighted,
+  yours, or images.
+
+## Slash commands in the web chat
+
+Handled by the bridge and never sent to the model: `/model [list [filter]|<name>]`,
+`/thinking [level]`, `/reload` (queued while busy), `/stop`, `/help`. An unknown
+`/command` is rejected. Paths such as `/home/me/x` and messages with a leading
+space are ordinary text. Discord keeps its `!` commands.
+
+## Running the hub as a service
+
+```ini
+# ~/.config/systemd/user/pi-web-ui.service
+[Unit]
+Description=Pi web UI hub
+
+[Service]
+ExecStart=/usr/bin/env node --experimental-strip-types --disable-warning=ExperimentalWarning /path/to/pi-arnab-extensions/packages/pi-web-ui/src/cli.ts serve
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Then `systemctl --user enable --now pi-web-ui`. A full Pi restart stops agents
+as usual; the hub keeps history and shows them offline until they reconnect.
+
+## Development
+
+```bash
+npm run check --workspace=pi-web-ui   # typecheck + tests
+```
+
+The browser app in `web/` is plain ES modules with no build step; the hub
+serves `marked`, `dompurify` and `katex` from `node_modules` under `/vendor/`.
+The wire protocol is in `src/protocol.ts`; the browser mirrors it by hand, so
+change it additively.

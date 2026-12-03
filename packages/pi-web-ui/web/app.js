@@ -1,0 +1,268 @@
+// Entry point: login, WebSocket lifecycle, protocol message handling, header and status bar.
+import { store, on, send, setSocket, selectedAgent, agentLabel, toast, setMarks, mergeMarks, noteAuthors } from "./store.js";
+import { esc, dur } from "./render.js";
+import { initSidebar, renderSidebar } from "./sidebar.js";
+import { initFeed, renderFeed, resetRead } from "./feed.js";
+import { initBoard, renderBoard, renderTabs } from "./board.js";
+import { initComposer, renderComposer } from "./composer.js";
+
+const $ = (id) => document.getElementById(id);
+
+// ─── Header, chat header, status bar ─────────────────────────────────────────
+
+function renderUser() {
+	const name = store.user?.displayName ?? "";
+	$("myname").textContent = name;
+	$("myavatar").textContent = name.trim().charAt(0).toUpperCase() || "?";
+}
+
+function renderChatHeader() {
+	const a = selectedAgent();
+	$("chead").innerHTML = a
+		? `<h1>${esc(agentLabel(a))} <span class="pencil" id="rename" title="Rename (alias only)">✎</span></h1><span class="orig">${esc(a.name)}</span>` +
+			a.teams.map((t) => `<span class="tag">${esc(t)}</span>`).join("")
+		: '<h1 class="orig">No agent selected</h1>';
+}
+
+function renderStatus() {
+	const a = selectedAgent();
+	const pills = [];
+	if (a) {
+		if (a.state === "busy") pills.push(`<span class="pill busy">● Working${a.activity ? ` · ${esc(a.activity)}` : ""}</span>`);
+		else if (a.state === "idle") pills.push(`<span class="pill idle">● Idle${a.idleSince ? ` · ${esc(dur(a.idleSince))}` : ""}</span>`);
+		else pills.push('<span class="pill">● Offline</span>');
+		if (a.jobs > 0) pills.push(`<span class="pill">🧵 ${a.jobs} job${a.jobs === 1 ? "" : "s"}</span>`);
+		if (a.watches > 0) pills.push(`<span class="pill">👀 ${a.watches} watcher${a.watches === 1 ? "" : "s"}</span>`);
+		if (a.subagents > 0) pills.push(`<span class="pill">🤖 ${a.subagents} subagent${a.subagents === 1 ? "" : "s"}</span>`);
+		if (a.model) pills.push(`<span class="pill">${esc(a.model)}${a.thinking ? ` · thinking: ${esc(a.thinking)}` : ""}</span>`);
+		if (typeof a.contextPercent === "number") {
+			const p = Math.max(0, Math.min(100, Math.round(a.contextPercent)));
+			pills.push(`<span class="pill">context <span class="bar"><i class="${p >= 90 ? "crit" : p >= 75 ? "hot" : ""}" style="width:${p}%"></i></span> ${p}%</span>`);
+		}
+	}
+	$("status").innerHTML = pills.join("");
+}
+
+function renderTitle() {
+	const flags = store.agents.reduce((n, a) => n + (a.flags > 0 ? 1 : 0), 0);
+	document.title = flags ? `(${flags}) Pi Team` : "Pi Team";
+}
+
+function renderAll() {
+	renderSidebar();
+	renderChatHeader();
+	renderStatus();
+	renderBoard();
+	renderComposer();
+	renderFeed("replace");
+}
+
+// ─── Protocol ────────────────────────────────────────────────────────────────
+
+function ensureOpen() {
+	if (!store.selected || store.openedKey === store.selected) return;
+	if (!store.agents.some((a) => a.key === store.selected)) return;
+	if (send({ type: "open", agentKey: store.selected })) store.openedKey = store.selected;
+}
+
+let firstAgents = true;
+function handle(m) {
+	switch (m.type) {
+		case "hello":
+			store.user = m.user;
+			renderUser();
+			break;
+		case "agents": {
+			const before = agentLabel(selectedAgent());
+			store.agents = m.agents;
+			store.teams = m.teams ?? [];
+			if (firstAgents) {
+				firstAgents = false;
+				if (store.selected && !store.agents.some((a) => a.key === store.selected)) store.selected = null;
+			}
+			renderSidebar();
+			renderChatHeader();
+			renderStatus();
+			renderComposer();
+			renderTitle();
+			if (before !== agentLabel(selectedAgent())) renderFeed("keep");
+			ensureOpen();
+			break;
+		}
+		case "history": {
+			if (m.agentKey !== store.selected) break;
+			noteAuthors(m.messages);
+			store.hasMore = m.hasMore;
+			store.loadingOlder = false;
+			if (m.older) {
+				const have = new Set(store.messages.map((x) => x.id));
+				store.messages = [...m.messages.filter((x) => !have.has(x.id)), ...store.messages];
+				mergeMarks(m.marks ?? []);
+				renderFeed("prepend");
+			} else {
+				store.messages = m.messages;
+				store.loaded = true;
+				setMarks(m.marks ?? []);
+				renderFeed("replace");
+			}
+			renderBoard();
+			break;
+		}
+		case "message":
+			if (m.agentKey !== store.selected || !store.loaded) break;
+			if (store.messages.some((x) => x.id === m.message.id)) break;
+			noteAuthors([m.message]);
+			store.messages.push(m.message);
+			renderFeed("append");
+			break;
+		case "marks":
+			if (m.agentKey !== store.selected) break;
+			setMarks(m.marks);
+			renderFeed("keep");
+			renderBoard();
+			break;
+		case "error":
+			toast(m.message);
+			break;
+	}
+}
+
+// ─── WebSocket with backoff ──────────────────────────────────────────────────
+
+let ws = null;
+let attempt = 0;
+let timer = null;
+let active = false;
+
+function connect() {
+	clearTimeout(timer);
+	const socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws`);
+	ws = socket;
+	setSocket(socket);
+	socket.onopen = () => {
+		attempt = 0;
+		$("banner").hidden = true;
+		store.openedKey = null;
+		resetRead();
+		ensureOpen();
+	};
+	socket.onmessage = (e) => {
+		try {
+			handle(JSON.parse(e.data));
+		} catch (err) {
+			console.error("bad message", err);
+		}
+	};
+	socket.onclose = async () => {
+		if (!active || socket !== ws) return;
+		store.openedKey = null;
+		store.loadingOlder = false;
+		$("banner").hidden = false;
+		// A failed upgrade is usually an expired session: check before retrying blindly.
+		const res = await fetch("/api/me").catch(() => null);
+		if (res && res.status === 401) return showLogin();
+		const delay = Math.min(15000, 1000 * 1.7 ** attempt++) + Math.random() * 400;
+		timer = setTimeout(connect, delay);
+	};
+}
+
+// ─── Login / session ─────────────────────────────────────────────────────────
+
+let wired = false;
+function showApp(user) {
+	store.user = user;
+	$("login").hidden = true;
+	$("app").hidden = false;
+	if (!wired) {
+		wired = true;
+		wire();
+	}
+	renderUser();
+	firstAgents = true;
+	active = true;
+	renderAll();
+	connect();
+}
+
+function showLogin() {
+	active = false;
+	clearTimeout(timer);
+	if (ws) ws.close();
+	ws = null;
+	setSocket(null);
+	Object.assign(store, { agents: [], teams: [], messages: [], marks: [], loaded: false, quote: null, openedKey: null });
+	setMarks([]);
+	$("banner").hidden = true;
+	$("app").hidden = true;
+	$("login").hidden = false;
+	$("lp").value = "";
+	$("lu").focus();
+}
+
+async function login(e) {
+	e.preventDefault();
+	const err = $("loginerr");
+	err.textContent = "";
+	try {
+		const res = await fetch("/api/login", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ user: $("lu").value.trim(), password: $("lp").value }),
+		});
+		const body = await res.json().catch(() => ({}));
+		if (!res.ok) throw new Error(body.error || (res.status === 429 ? "Too many attempts, try again later." : "Sign-in failed."));
+		showApp(body.user);
+	} catch (ex) {
+		err.textContent = ex.message;
+	}
+}
+
+async function logout() {
+	active = false;
+	await fetch("/api/logout", { method: "POST" }).catch(() => {});
+	showLogin();
+}
+
+function wire() {
+	initSidebar();
+	initFeed();
+	initBoard();
+	initComposer();
+	on("select", () => {
+		renderAll();
+	});
+	on("view", renderTabs);
+	$("burger").addEventListener("click", () => document.body.classList.toggle("show-agents"));
+	$("backdrop").addEventListener("click", () => document.body.classList.remove("show-agents"));
+	$("me").addEventListener("click", (e) => {
+		if (e.target.closest("#usermenu")) return;
+		$("usermenu").hidden = !$("usermenu").hidden;
+	});
+	document.addEventListener("click", (e) => {
+		if (!e.target.closest("#me")) $("usermenu").hidden = true;
+	});
+	$("chead").addEventListener("click", (e) => {
+		if (!e.target.closest("#rename")) return;
+		const a = selectedAgent();
+		if (!a) return;
+		const value = prompt(`Display alias for "${a.name}" (leave empty to clear):`, a.alias ?? "");
+		if (value !== null) send({ type: "alias", agentKey: a.key, alias: value.trim() });
+	});
+	// Durations ("idle 14m", "open for 3m") tick without server traffic.
+	setInterval(() => {
+		if (!active) return;
+		renderSidebar();
+		renderStatus();
+		renderBoard();
+	}, 30000);
+}
+
+$("loginform").addEventListener("submit", login);
+$("logout").addEventListener("click", (e) => {
+	e.stopPropagation();
+	logout();
+});
+
+fetch("/api/me")
+	.then(async (res) => (res.ok ? showApp((await res.json()).user) : showLogin()))
+	.catch(showLogin);

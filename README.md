@@ -12,12 +12,13 @@ Each package retains its own authorship, attribution, and license.
 | Agentic Team | `packages/agentic-team` | Original project; Apache-2.0 |
 | Watch | `packages/pi-watch` | Original project; Apache-2.0 |
 | Background Jobs | `packages/pi-background-jobs` | Original project; Apache-2.0 |
+| Web UI | `packages/pi-web-ui` | Original project; Apache-2.0 (optional; inert unless a project opts in) |
 
 ## Licensing
 
 Apache-2.0 is the default license for original monorepo content. A package's
 own `LICENSE` takes precedence. Discord Remote remains MIT. Agentic Team,
-Watch, Background Jobs, Durable Inbox, and Output Store are original projects and each keeps an identical
+Watch, Background Jobs, Web UI, Durable Inbox, and Output Store are original projects and each keeps an identical
 Apache-2.0 license copy for standalone package distribution.
 
 The original repositories remain unchanged. This monorepo's own upstream is

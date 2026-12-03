@@ -1,0 +1,423 @@
+import { randomUUID } from "node:crypto";
+import { appendFile, chmod, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+
+import type { ChatMessage, ImageRef, Mark, MarkKind } from "../protocol.ts";
+import type { WebUiPaths } from "../config.ts";
+
+const AGENT_KEY = /^[A-Za-z0-9_-]{8,80}$/;
+const MAX_MARKS = 5000;
+const PREVIEW_CHARS = 160;
+
+export function isValidAgentKey(key: unknown): key is string {
+	return typeof key === "string" && AGENT_KEY.test(key);
+}
+
+export interface KnownAgent {
+	name: string;
+	cwd?: string;
+	registryId?: string;
+	teams?: string[];
+	lastSeen: string;
+}
+
+interface UserPrefs {
+	pins: string[];
+	lastRead: Record<string, number>;
+}
+
+interface PersistedState {
+	marks: Mark[];
+	users: Record<string, UserPrefs>;
+	aliases: Record<string, string>;
+	agents: Record<string, KnownAgent>;
+}
+
+export interface NewMessage {
+	role: ChatMessage["role"];
+	text: string;
+	author?: ChatMessage["author"];
+	image?: ImageRef;
+	replyTo?: ChatMessage["replyTo"];
+	ts?: string;
+}
+
+function emptyState(): PersistedState {
+	return { marks: [], users: {}, aliases: {}, agents: {} };
+}
+
+export function previewOf(text: string): string {
+	const flat = text
+		.split(/\r?\n/)
+		.filter((line) => !/^\s{0,3}\[(Review Needed|Highlight)\]/i.test(line))
+		.join(" ")
+		.replace(/\s+/g, " ")
+		.trim();
+	return flat.length > PREVIEW_CHARS ? `${flat.slice(0, PREVIEW_CHARS - 1)}…` : flat;
+}
+
+/**
+ * Durable hub state. Chat history is an append-only JSONL file per agent (trimmed
+ * when it grows well past the configured maximum); everything else (marks, per-user
+ * pins and read cursors, aliases, remembered agents) is one small JSON file saved
+ * atomically after a short debounce.
+ */
+export class HubStore {
+	private readonly paths: WebUiPaths;
+	private readonly maxMessages: number;
+	private state: PersistedState = emptyState();
+	private histories = new Map<string, ChatMessage[]>();
+	private chains = new Map<string, Promise<void>>();
+	private saveTimer: NodeJS.Timeout | undefined;
+	private dirty = false;
+
+	constructor(paths: WebUiPaths, maxMessages: number) {
+		this.paths = paths;
+		this.maxMessages = maxMessages;
+	}
+
+	private serialize<T>(name: string, operation: () => Promise<T>): Promise<T> {
+		const previous = this.chains.get(name) ?? Promise.resolve();
+		const result = previous.then(operation, operation);
+		const settled = result.then(
+			() => undefined,
+			() => undefined,
+		);
+		this.chains.set(name, settled);
+		void settled.then(() => {
+			if (this.chains.get(name) === settled) this.chains.delete(name);
+		});
+		return result;
+	}
+
+	async load(): Promise<void> {
+		await mkdir(this.paths.history, { recursive: true, mode: 0o700 });
+		await mkdir(this.paths.images, { recursive: true, mode: 0o700 });
+		await chmod(this.paths.state, 0o700).catch(() => undefined);
+		try {
+			const raw = JSON.parse(await readFile(this.paths.stateFile, "utf8")) as Partial<PersistedState>;
+			this.state = {
+				marks: Array.isArray(raw.marks) ? raw.marks : [],
+				users: raw.users && typeof raw.users === "object" ? raw.users : {},
+				aliases: raw.aliases && typeof raw.aliases === "object" ? raw.aliases : {},
+				agents: raw.agents && typeof raw.agents === "object" ? raw.agents : {},
+			};
+		} catch {
+			this.state = emptyState();
+		}
+		for (const entry of await readdir(this.paths.history)) {
+			if (!entry.endsWith(".jsonl")) continue;
+			const key = basename(entry, ".jsonl");
+			if (isValidAgentKey(key)) await this.history(key);
+		}
+	}
+
+	// ── history ────────────────────────────────────────────────────────────────
+
+	private historyFile(key: string): string {
+		if (!isValidAgentKey(key)) throw new Error("invalid agent key");
+		return join(this.paths.history, `${key}.jsonl`);
+	}
+
+	private async history(key: string): Promise<ChatMessage[]> {
+		const cached = this.histories.get(key);
+		if (cached) return cached;
+		const messages: ChatMessage[] = [];
+		try {
+			const text = await readFile(this.historyFile(key), "utf8");
+			for (const line of text.split("\n")) {
+				if (!line.trim()) continue;
+				try {
+					const parsed = JSON.parse(line) as ChatMessage;
+					if (typeof parsed?.id === "string" && typeof parsed.seq === "number") messages.push(parsed);
+				} catch {
+					// A torn final line from a crash is dropped.
+				}
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		const raced = this.histories.get(key);
+		if (raced) return raced;
+		this.histories.set(key, messages);
+		return messages;
+	}
+
+	agentKeysWithHistory(): string[] {
+		return [...this.histories.keys()];
+	}
+
+	async appendMessage(key: string, input: NewMessage): Promise<ChatMessage> {
+		const messages = await this.history(key);
+		const message: ChatMessage = {
+			id: randomUUID(),
+			seq: (messages[messages.length - 1]?.seq ?? 0) + 1,
+			ts: input.ts ?? new Date().toISOString(),
+			role: input.role,
+			text: input.text,
+			...(input.author ? { author: input.author } : {}),
+			...(input.image ? { image: input.image } : {}),
+			...(input.replyTo ? { replyTo: input.replyTo } : {}),
+		};
+		messages.push(message);
+		const file = this.historyFile(key);
+		// Decide on trimming and capture the file contents synchronously, so each queued
+		// write reflects exactly the state right after this message (later messages are
+		// pushed to memory before their own queued writes run).
+		let snapshot: string | undefined;
+		if (messages.length > Math.ceil(this.maxMessages * 1.25)) {
+			messages.splice(0, messages.length - this.maxMessages);
+			snapshot = `${messages.map((m) => JSON.stringify(m)).join("\n")}\n`;
+		}
+		const line = `${JSON.stringify(message)}\n`;
+		await this.serialize(`history:${key}`, async () => {
+			await mkdir(this.paths.history, { recursive: true, mode: 0o700 });
+			if (snapshot === undefined) {
+				await appendFile(file, line, { mode: 0o600 });
+				return;
+			}
+			const temp = `${file}.${process.pid}.tmp`;
+			await writeFile(temp, snapshot, { mode: 0o600 });
+			await rename(temp, file);
+		});
+		return message;
+	}
+
+	async tail(key: string, limit = 200): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
+		const messages = await this.history(key);
+		return { messages: messages.slice(-limit), hasMore: messages.length > limit };
+	}
+
+	async older(key: string, beforeSeq: number, limit = 100): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
+		const messages = (await this.history(key)).filter((message) => message.seq < beforeSeq);
+		return { messages: messages.slice(-limit), hasMore: messages.length > limit };
+	}
+
+	async getMessage(key: string, id: string): Promise<ChatMessage | undefined> {
+		return (await this.history(key)).find((message) => message.id === id);
+	}
+
+	async lastSeq(key: string): Promise<number> {
+		const messages = await this.history(key);
+		return messages[messages.length - 1]?.seq ?? 0;
+	}
+
+	async lastMessageAt(key: string): Promise<string | undefined> {
+		const messages = await this.history(key);
+		return messages[messages.length - 1]?.ts;
+	}
+
+	/** Assistant or image messages newer than the user's read cursor. */
+	async unread(user: string, key: string): Promise<number> {
+		const cursor = this.state.users[user]?.lastRead[key] ?? 0;
+		const messages = await this.history(key);
+		let count = 0;
+		for (let index = messages.length - 1; index >= 0; index--) {
+			const message = messages[index];
+			if (!message || message.seq <= cursor) break;
+			if (message.role === "assistant" || message.role === "image") count++;
+		}
+		return count;
+	}
+
+	// ── marks ──────────────────────────────────────────────────────────────────
+
+	/** Shared marks plus the viewer's own bookmarks. */
+	marksFor(key: string, viewer: string): Mark[] {
+		return this.state.marks.filter((mark) => mark.agentKey === key && (mark.kind !== "bookmark" || mark.owner === viewer));
+	}
+
+	/** Open flag count and newest flag title, shared across viewers. */
+	flagSummary(key: string): { flags: number; flagTitle?: string; highlights: number } {
+		let flags = 0;
+		let flagTitle: string | undefined;
+		let highlights = 0;
+		for (const mark of this.state.marks) {
+			if (mark.agentKey !== key || mark.state !== "set") continue;
+			if (mark.kind === "flag") {
+				flags++;
+				flagTitle = mark.title;
+			} else if (mark.kind === "highlight") highlights++;
+		}
+		return { flags, ...(flagTitle !== undefined ? { flagTitle } : {}), highlights };
+	}
+
+	getMark(id: string): Mark | undefined {
+		return this.state.marks.find((mark) => mark.id === id);
+	}
+
+	/** Creates a set mark unless an equivalent one is already set on that message. */
+	addMark(input: {
+		agentKey: string;
+		messageId: string;
+		kind: MarkKind;
+		title: string;
+		preview: string;
+		by: string;
+		owner?: string;
+	}): Mark {
+		const existing = this.state.marks.find(
+			(mark) =>
+				mark.agentKey === input.agentKey &&
+				mark.messageId === input.messageId &&
+				mark.kind === input.kind &&
+				mark.state === "set" &&
+				(input.kind !== "bookmark" || mark.owner === input.owner),
+		);
+		if (existing) return existing;
+		const mark: Mark = {
+			id: randomUUID(),
+			agentKey: input.agentKey,
+			messageId: input.messageId,
+			kind: input.kind,
+			title: input.title,
+			preview: input.preview,
+			by: input.by,
+			...(input.owner !== undefined ? { owner: input.owner } : {}),
+			at: new Date().toISOString(),
+			state: "set",
+		};
+		this.state.marks.push(mark);
+		if (this.state.marks.length > MAX_MARKS) {
+			const cleared = this.state.marks.filter((m) => m.state === "cleared");
+			const drop = new Set(cleared.slice(0, this.state.marks.length - MAX_MARKS).map((m) => m.id));
+			this.state.marks = this.state.marks.filter((m) => !drop.has(m.id));
+		}
+		this.touch();
+		return mark;
+	}
+
+	/** Clears a mark. Bookmarks can only be cleared by their owner. */
+	clearMark(id: string, by: string): Mark | undefined {
+		const mark = this.getMark(id);
+		if (!mark || mark.state === "cleared") return undefined;
+		if (mark.kind === "bookmark" && mark.owner !== by) return undefined;
+		mark.state = "cleared";
+		mark.clearedBy = by;
+		mark.clearedAt = new Date().toISOString();
+		this.touch();
+		return mark;
+	}
+
+	/** Clears every set mark of the given kind on a message (used to toggle off). */
+	clearMarksOnMessage(agentKey: string, messageId: string, kind: MarkKind, by: string): Mark[] {
+		const cleared: Mark[] = [];
+		for (const mark of this.state.marks) {
+			if (mark.agentKey !== agentKey || mark.messageId !== messageId || mark.kind !== kind || mark.state !== "set") continue;
+			if (kind === "bookmark" && mark.owner !== by) continue;
+			mark.state = "cleared";
+			mark.clearedBy = by;
+			mark.clearedAt = new Date().toISOString();
+			cleared.push(mark);
+		}
+		if (cleared.length > 0) this.touch();
+		return cleared;
+	}
+
+	// ── per-user prefs, aliases, remembered agents ────────────────────────────
+
+	private prefs(user: string): UserPrefs {
+		return (this.state.users[user] ??= { pins: [], lastRead: {} });
+	}
+
+	isPinned(user: string, key: string): boolean {
+		return this.state.users[user]?.pins.includes(key) ?? false;
+	}
+
+	setPinned(user: string, key: string, on: boolean): void {
+		const prefs = this.prefs(user);
+		const has = prefs.pins.includes(key);
+		if (on && !has) prefs.pins.push(key);
+		else if (!on && has) prefs.pins = prefs.pins.filter((pin) => pin !== key);
+		else return;
+		this.touch();
+	}
+
+	setLastRead(user: string, key: string, seq: number): void {
+		const prefs = this.prefs(user);
+		if ((prefs.lastRead[key] ?? 0) >= seq) return;
+		prefs.lastRead[key] = seq;
+		this.touch();
+	}
+
+	alias(key: string): string | undefined {
+		return this.state.aliases[key];
+	}
+
+	setAlias(key: string, alias: string | undefined): void {
+		const clean = alias?.trim().slice(0, 64);
+		if (clean) this.state.aliases[key] = clean;
+		else delete this.state.aliases[key];
+		this.touch();
+	}
+
+	knownAgents(): Record<string, KnownAgent> {
+		return this.state.agents;
+	}
+
+	rememberAgent(key: string, info: Omit<KnownAgent, "lastSeen">): void {
+		const previous = this.state.agents[key];
+		const next: KnownAgent = { ...previous, ...info, lastSeen: new Date().toISOString() };
+		if (JSON.stringify({ ...previous, lastSeen: 0 }) === JSON.stringify({ ...next, lastSeen: 0 }) && previous) {
+			// Unchanged details: refresh lastSeen lazily so idle polling does not rewrite the file.
+			previous.lastSeen = next.lastSeen;
+			return;
+		}
+		this.state.agents[key] = next;
+		this.touch();
+	}
+
+	// ── images ─────────────────────────────────────────────────────────────────
+
+	async saveImage(bytes: Buffer, mediaType: string, filename?: string): Promise<ImageRef> {
+		const id = randomUUID();
+		await mkdir(this.paths.images, { recursive: true, mode: 0o700 });
+		await writeFile(join(this.paths.images, id), bytes, { mode: 0o600 });
+		await writeFile(join(this.paths.images, `${id}.json`), JSON.stringify({ mediaType, filename }), { mode: 0o600 });
+		return { id, mediaType, ...(filename ? { filename } : {}), bytes: bytes.length };
+	}
+
+	async readImage(id: string): Promise<{ bytes: Buffer; mediaType: string } | undefined> {
+		if (!/^[0-9a-f-]{36}$/.test(id)) return undefined;
+		try {
+			const meta = JSON.parse(await readFile(join(this.paths.images, `${id}.json`), "utf8")) as { mediaType: string };
+			return { bytes: await readFile(join(this.paths.images, id)), mediaType: meta.mediaType };
+		} catch {
+			return undefined;
+		}
+	}
+
+	async deleteImage(id: string): Promise<void> {
+		if (!/^[0-9a-f-]{36}$/.test(id)) return;
+		await rm(join(this.paths.images, id), { force: true });
+		await rm(join(this.paths.images, `${id}.json`), { force: true });
+	}
+
+	// ── persistence ────────────────────────────────────────────────────────────
+
+	private touch(): void {
+		this.dirty = true;
+		if (this.saveTimer) return;
+		this.saveTimer = setTimeout(() => {
+			this.saveTimer = undefined;
+			void this.flush();
+		}, 200);
+		this.saveTimer.unref();
+	}
+
+	async flush(): Promise<void> {
+		if (this.saveTimer) {
+			clearTimeout(this.saveTimer);
+			this.saveTimer = undefined;
+		}
+		if (!this.dirty) return;
+		this.dirty = false;
+		const snapshot = JSON.stringify(this.state);
+		await this.serialize("state", async () => {
+			await mkdir(this.paths.state, { recursive: true, mode: 0o700 });
+			const temp = `${this.paths.stateFile}.${process.pid}.tmp`;
+			await writeFile(temp, snapshot, { mode: 0o600 });
+			await rename(temp, this.paths.stateFile);
+		});
+	}
+}

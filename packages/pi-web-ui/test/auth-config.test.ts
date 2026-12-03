@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { LoginThrottle, SessionStore, SESSION_TTL_MS, hashPassword, verifyAgainstDummy, verifyPassword } from "../src/auth.ts";
+import { ConfigError, DEFAULT_CONFIG, loadConfig, parseConfig, saveConfig, webUiPaths } from "../src/config.ts";
+
+test("passwords hash with scrypt and verify only when correct", async () => {
+	const hash = await hashPassword("correct horse battery");
+	assert.match(hash, /^scrypt\$16384\$8\$1\$/);
+	assert.equal(await verifyPassword("correct horse battery", hash), true);
+	assert.equal(await verifyPassword("wrong password!!", hash), false);
+	assert.equal(await verifyPassword("anything", "not-a-hash"), false);
+	assert.equal(await verifyPassword("anything", "scrypt$99999999999$8$1$AA==$AA=="), false);
+	assert.equal(await verifyAgainstDummy("x"), false);
+	await assert.rejects(hashPassword("short"), /at least 8/);
+});
+
+test("sessions expire, persist hashed tokens, and can be destroyed", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "web-ui-auth-"));
+	try {
+		let now = 1_000;
+		const file = join(dir, "state", "sessions.json");
+		const store = new SessionStore(file, () => now);
+		const { token } = await store.create("arnab");
+		assert.equal(store.get(token), "arnab");
+		assert.equal(store.get("bogus"), undefined);
+		const persisted = await readFile(file, "utf8");
+		assert.ok(!persisted.includes(token), "plain token must not be stored");
+		assert.equal((await stat(file)).mode & 0o777, 0o600);
+
+		const reloaded = new SessionStore(file, () => now);
+		await reloaded.load();
+		assert.equal(reloaded.get(token), "arnab");
+
+		now += SESSION_TTL_MS + 1;
+		assert.equal(reloaded.get(token), undefined);
+
+		now = 1_000;
+		const second = await store.create("arnab");
+		await store.destroy(second.token);
+		assert.equal(store.get(second.token), undefined);
+		const third = await store.create("johnny");
+		await store.destroyUser("johnny");
+		assert.equal(store.get(third.token), undefined);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("login throttle starts after five failures, grows, and resets on success", () => {
+	let now = 0;
+	const throttle = new LoginThrottle(() => now);
+	for (let i = 0; i < 4; i++) throttle.recordFailure("Arnab");
+	assert.equal(throttle.retryAfterMs("arnab"), 0);
+	throttle.recordFailure("arnab");
+	assert.equal(throttle.retryAfterMs("ARNAB"), 1000);
+	now += 1000;
+	assert.equal(throttle.retryAfterMs("arnab"), 0);
+	throttle.recordFailure("arnab");
+	assert.equal(throttle.retryAfterMs("arnab"), 2000);
+	throttle.recordSuccess("arnab");
+	assert.equal(throttle.retryAfterMs("arnab"), 0);
+	assert.equal(throttle.retryAfterMs("someone-else"), 0);
+});
+
+test("config validation fills defaults and rejects malformed input precisely", async () => {
+	assert.deepEqual(parseConfig({}), DEFAULT_CONFIG);
+	const hash = await hashPassword("password-123");
+	const parsed = parseConfig({ server: { port: 9000, secure: true }, users: { arnab: { displayName: "Arnab", passwordHash: hash } } });
+	assert.equal(parsed.server.port, 9000);
+	assert.equal(parsed.server.host, "127.0.0.1");
+	assert.equal(parsed.users.arnab?.displayName, "Arnab");
+	assert.throws(() => parseConfig([]), ConfigError);
+	assert.throws(() => parseConfig({ server: { port: "x" } }), /server.port/);
+	assert.throws(() => parseConfig({ server: { secure: "yes" } }), /server.secure/);
+	assert.throws(() => parseConfig({ users: { "bad id": { passwordHash: hash } } }), /user id/);
+	assert.throws(() => parseConfig({ users: { a: { passwordHash: "plaintext" } } }), /scrypt hash/);
+	assert.throws(() => parseConfig({ history: { maxMessagesPerAgent: 3 } }), /maxMessagesPerAgent/);
+});
+
+test("config files are written atomically with owner-only permissions", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "web-ui-config-"));
+	try {
+		const paths = webUiPaths(dir);
+		await assert.rejects(loadConfig(paths.config), /pi-web-ui init/);
+		await saveConfig(paths.config, DEFAULT_CONFIG);
+		assert.equal((await stat(paths.config)).mode & 0o777, 0o600);
+		assert.deepEqual(await loadConfig(paths.config), DEFAULT_CONFIG);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});

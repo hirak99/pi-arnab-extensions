@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { WebSocket } from "ws";
+
+import { hashPassword } from "../src/auth.ts";
+import { DEFAULT_CONFIG, webUiPaths } from "../src/config.ts";
+import type { WebUiConfig } from "../src/config.ts";
+import { Hub } from "../src/hub/hub.ts";
+import type { RegistryAgent } from "../src/hub/registry.ts";
+import type { AgentSummary, BridgeToHub, ChatMessage, HubToBridge, HubToBrowser, Mark } from "../src/protocol.ts";
+
+export const KEY = "01a1f90a-e00b-7786-a298-913dc193fece";
+export const KEY2 = "01a22b9a-1c37-7686-b211-f2fbc46295e0";
+export const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=", "base64");
+
+export interface Fixture {
+	hub: Hub;
+	base: string;
+	port: number;
+	dir: string;
+	registry: { agents: RegistryAgent[] };
+	cleanup: () => Promise<void>;
+	restart: () => Promise<Fixture>;
+}
+
+export async function fixture(existingDir?: string, existingRegistry?: { agents: RegistryAgent[] }): Promise<Fixture> {
+	const dir = existingDir ?? (await mkdtemp(join(tmpdir(), "pwu-")));
+	const paths = webUiPaths(dir);
+	await mkdir(join(dir, "web"), { recursive: true });
+	await writeFile(join(dir, "web", "index.html"), "<!doctype html><title>t</title>");
+	await writeFile(join(dir, "web", "app.js"), "export {};");
+	await writeFile(join(dir, "secret.txt"), "top secret");
+	await writeFile(join(dir, "marked.js"), "// marked");
+	const config: WebUiConfig = {
+		...DEFAULT_CONFIG,
+		server: { host: "127.0.0.1", port: 0, secure: false },
+		users: {
+			arnab: { displayName: "Arnab", passwordHash: await hashPassword("arnab-password") },
+			johnny: { displayName: "Johnny", passwordHash: await hashPassword("johnny-password") },
+		},
+		history: { maxMessagesPerAgent: 50 },
+	};
+	const registry = existingRegistry ?? {
+		agents: [
+			{ sessionId: KEY, registryId: "r1", name: "ML Engineer 1", teams: ["ml"], cwd: "/work/ml", status: "active" as const },
+			{ sessionId: KEY2, registryId: "r2", name: "DevOps", teams: ["ops"], cwd: "/work/ops", status: "inactive" as const },
+		],
+	};
+	const hub = new Hub({
+		config,
+		paths,
+		registry: async () => registry.agents,
+		webRoot: join(dir, "web"),
+		vendor: { "/vendor/marked.js": join(dir, "marked.js") },
+		fontsDir: "",
+		registryPollMs: 60_000,
+	});
+	await hub.start();
+	const fx: Fixture = {
+		hub,
+		base: `http://127.0.0.1:${hub.port}`,
+		port: hub.port,
+		dir,
+		registry,
+		cleanup: async () => {
+			await hub.stop();
+			await rm(dir, { recursive: true, force: true });
+		},
+		restart: async () => {
+			await hub.stop();
+			return fixture(dir, registry);
+		},
+	};
+	return fx;
+}
+
+export async function login(fx: Fixture, user = "arnab", password = `${user}-password`): Promise<{ status: number; cookie?: string; body: any }> {
+	const response = await fetch(`${fx.base}/api/login`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ user, password }),
+	});
+	const setCookie = response.headers.get("set-cookie") ?? undefined;
+	return { status: response.status, ...(setCookie ? { cookie: setCookie.split(";")[0] } : {}), body: await response.json() };
+}
+
+export class Client<T> {
+	readonly messages: T[] = [];
+	private waiters: Array<() => void> = [];
+	readonly ws: WebSocket;
+	constructor(ws: WebSocket) {
+		this.ws = ws;
+		ws.on("message", (data) => {
+			this.messages.push(JSON.parse(data.toString()) as T);
+			for (const waiter of this.waiters.splice(0)) waiter();
+		});
+	}
+	send(message: unknown): void {
+		this.ws.send(JSON.stringify(message));
+	}
+	async waitFor<R extends T>(predicate: (message: T) => message is R, label?: string): Promise<R>;
+	async waitFor(predicate: (message: T) => boolean, label?: string): Promise<T>;
+	async waitFor(predicate: (message: T) => boolean, label = "message"): Promise<T> {
+		for (;;) {
+			const found = this.messages.find(predicate);
+			if (found) return found;
+			await new Promise<void>((resolveWait, rejectWait) => {
+				const timer = setTimeout(() => rejectWait(new Error(`timed out waiting for ${label}`)), 5000);
+				this.waiters.push(() => {
+					clearTimeout(timer);
+					resolveWait();
+				});
+			});
+		}
+	}
+	/** Waits for a message after the current end of the log. */
+	async next(predicate: (message: T) => boolean, label?: string): Promise<T> {
+		const start = this.messages.length;
+		for (;;) {
+			const found = this.messages.slice(start).find(predicate);
+			if (found) return found;
+			await new Promise<void>((resolveWait, rejectWait) => {
+				const timer = setTimeout(() => rejectWait(new Error(`timed out waiting for ${label ?? "message"}`)), 5000);
+				this.waiters.push(() => {
+					clearTimeout(timer);
+					resolveWait();
+				});
+			});
+		}
+	}
+	close(): void {
+		this.ws.close();
+	}
+}
+
+export async function openBrowser(fx: Fixture, cookie: string): Promise<Client<HubToBrowser>> {
+	const ws = new WebSocket(`ws://127.0.0.1:${fx.port}/ws`, { headers: { Cookie: cookie, Origin: `http://127.0.0.1:${fx.port}` } });
+	const client = new Client<HubToBrowser>(ws);
+	await new Promise<void>((resolveOpen, rejectOpen) => {
+		ws.once("open", () => resolveOpen());
+		ws.once("error", rejectOpen);
+		ws.once("unexpected-response", (_req, res) => rejectOpen(new Error(`status ${res.statusCode}`)));
+	});
+	return client;
+}
+
+export async function openBridge(fx: Fixture, key = KEY, status: Record<string, unknown> = { busy: false }): Promise<Client<HubToBridge>> {
+	const ws = new WebSocket(`ws+unix://${fx.hub.socketPath}:/agent`);
+	const client = new Client<HubToBridge>(ws);
+	await new Promise<void>((resolveOpen, rejectOpen) => {
+		ws.once("open", () => resolveOpen());
+		ws.once("error", rejectOpen);
+	});
+	client.send({ type: "hello", protocol: 1, sessionId: key, cwd: "/work/ml", pid: 123, status } satisfies BridgeToHub);
+	await client.waitFor((m): m is Extract<HubToBridge, { type: "welcome" }> => m.type === "welcome", "welcome");
+	return client;
+}
+
+export const agentsMsg = (m: HubToBrowser): m is Extract<HubToBrowser, { type: "agents" }> => m.type === "agents";
+export const agentOf = (m: Extract<HubToBrowser, { type: "agents" }>, key = KEY): AgentSummary | undefined => m.agents.find((a) => a.key === key);
+

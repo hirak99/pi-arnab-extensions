@@ -1,0 +1,528 @@
+import { randomUUID } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
+import { basename, resolve } from "node:path";
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+import { createControlCommands, isControlMessage, runControlMessage } from "pi-discord-remote/extensions/control-commands.ts";
+import type { ControlEnv } from "pi-discord-remote/extensions/control-commands.ts";
+
+import { loadProjectOptIn, webUiDir, webUiPaths } from "../config.ts";
+import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
+import type { AgentStatus, PromptFromWeb } from "../protocol.ts";
+import { BridgeClient } from "./client.ts";
+import { TAG_GUIDELINE, classifyForeignUserText, customNoteText, formatWebPrompt, toolLabel } from "./format.ts";
+
+const JOB_REQUEST_CHANNEL = "pi-background-jobs:request:v1";
+const JOB_RESPONSE_CHANNEL = "pi-background-jobs:response:v1";
+const JOB_REQUEST_SCHEMA = "pi-background-jobs.extension-request.v1";
+const JOB_RESPONSE_SCHEMA = "pi-background-jobs.extension-response.v1";
+const WATCH_REQUEST_CHANNEL = "pi-watch:request:v1";
+const WATCH_RESPONSE_CHANNEL = "pi-watch:response:v1";
+const WATCH_REQUEST_SCHEMA = "pi-watch.extension-request.v1";
+const WATCH_RESPONSE_SCHEMA = "pi-watch.extension-response.v1";
+const STATUS_TIMEOUT_MS = 500;
+/** Carries "the web bridge was on" across /reload, which replaces the runtime but not the process. */
+const STATE_KEY = Symbol.for("pi-web-ui.bridge-state");
+const RELOAD_ACK_KEY = Symbol.for("pi-web-ui.reload-ack");
+
+interface CarriedState {
+	sessionId: string;
+	enabled: boolean;
+}
+
+const WEB_COMMANDS = createControlCommands({
+	prefix: "/",
+	interrupt: "stop",
+	include: ["help", "model", "thinking", "reload", "interrupt"],
+});
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyCtx = any;
+
+export default function piWebUi(pi: ExtensionAPI): void {
+	let ctxRef: AnyCtx | null = null;
+	let sessionId: string | null = null;
+	let client: BridgeClient | null = null;
+	let enabled = false;
+	let busy = false;
+	let activity: string | null = null;
+	let jobs = 0;
+	let watches = 0;
+	const subagents = new Set<string>();
+	let reloadPending = false;
+	let epoch = 0;
+	/** Texts we injected from the web, so message_end does not echo them back as terminal input. */
+	const injected: string[] = [];
+	let responseUnsubscribers: Array<() => void> = [];
+	const pendingStatus = new Map<string, (tasks: Array<Record<string, unknown>> | undefined) => void>();
+	let toolRegistered = false;
+
+	// ── status ────────────────────────────────────────────────────────────────
+
+	function currentStatus(): AgentStatus {
+		const ctx = ctxRef;
+		let contextPercent: number | undefined;
+		try {
+			const usage = ctx?.getContextUsage?.();
+			if (typeof usage?.percent === "number") contextPercent = Math.round(usage.percent);
+		} catch {
+			// Context usage is best-effort.
+		}
+		const model = ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
+		let thinking: string | undefined;
+		try {
+			thinking = pi.getThinkingLevel();
+		} catch {
+			thinking = undefined;
+		}
+		return {
+			busy,
+			activity,
+			...(model ? { model } : {}),
+			...(thinking ? { thinking } : {}),
+			...(contextPercent !== undefined ? { contextPercent } : {}),
+			jobs,
+			watches,
+			subagents: subagents.size,
+		};
+	}
+
+	function pushStatus(): void {
+		client?.sendStatus();
+	}
+
+	function queryStatus(requestChannel: string, schema: string): Promise<Array<Record<string, unknown>> | undefined> {
+		const requestId = randomUUID();
+		return new Promise((resolveQuery) => {
+			const timer = setTimeout(() => {
+				pendingStatus.delete(requestId);
+				resolveQuery(undefined);
+			}, STATUS_TIMEOUT_MS);
+			timer.unref();
+			pendingStatus.set(requestId, (list) => {
+				clearTimeout(timer);
+				pendingStatus.delete(requestId);
+				resolveQuery(list);
+			});
+			try {
+				pi.events.emit(requestChannel, { schema_version: schema, request_id: requestId, operation: "status", payload: {} });
+			} catch {
+				clearTimeout(timer);
+				pendingStatus.delete(requestId);
+				resolveQuery(undefined);
+			}
+		});
+	}
+
+	async function refreshCounts(): Promise<void> {
+		if (!enabled) return;
+		const myEpoch = epoch;
+		const [jobList, watchList] = await Promise.all([
+			queryStatus(JOB_REQUEST_CHANNEL, JOB_REQUEST_SCHEMA),
+			queryStatus(WATCH_REQUEST_CHANNEL, WATCH_REQUEST_SCHEMA),
+		]);
+		if (myEpoch !== epoch || !enabled) return;
+		let changed = false;
+		if (jobList) {
+			const next = jobList.filter((task) => task.status === "running").length;
+			if (next !== jobs) {
+				jobs = next;
+				changed = true;
+			}
+		}
+		if (watchList) {
+			const next = watchList.filter((watch) => watch.status === "running").length;
+			if (next !== watches) {
+				watches = next;
+				changed = true;
+			}
+		}
+		if (changed) pushStatus();
+	}
+
+	// Pi unsubscribes every pi.events.on handler of a runtime on /reload, so
+	// subscriptions are made fresh in each runtime and released on shutdown.
+	function subscribeBus(): void {
+		unsubscribeBus();
+		const respond = (schema: string, key: "tasks" | "watches") => (event: AnyCtx) => {
+			if (event?.schema_version !== schema || event?.operation !== "status") return;
+			const settle = pendingStatus.get(event?.request_id);
+			if (!settle) return;
+			const list = event?.ok ? event?.result?.[key] : undefined;
+			settle(Array.isArray(list) ? list : undefined);
+		};
+		responseUnsubscribers.push(pi.events.on(JOB_RESPONSE_CHANNEL, respond(JOB_RESPONSE_SCHEMA, "tasks")));
+		responseUnsubscribers.push(pi.events.on(WATCH_RESPONSE_CHANNEL, respond(WATCH_RESPONSE_SCHEMA, "watches")));
+		responseUnsubscribers.push(
+			pi.events.on("subagents:started", (event: AnyCtx) => {
+				if (event?.id) {
+					subagents.add(String(event.id));
+					pushStatus();
+				}
+			}),
+		);
+		for (const channel of ["subagents:completed", "subagents:failed"]) {
+			responseUnsubscribers.push(
+				pi.events.on(channel, (event: AnyCtx) => {
+					if (event?.id && subagents.delete(String(event.id))) pushStatus();
+					void refreshCounts();
+				}),
+			);
+		}
+		responseUnsubscribers.push(
+			pi.events.on("subagents:disposed", () => {
+				if (subagents.size > 0) {
+					subagents.clear();
+					pushStatus();
+				}
+			}),
+		);
+		responseUnsubscribers.push(pi.events.on("pi-background-tasks:terminal:v1", () => void refreshCounts()));
+	}
+
+	function unsubscribeBus(): void {
+		for (const unsubscribe of responseUnsubscribers.splice(0)) {
+			try {
+				unsubscribe();
+			} catch {
+				// Already released with the old runtime.
+			}
+		}
+	}
+
+	// ── connection ────────────────────────────────────────────────────────────
+
+	function carry(): void {
+		if (sessionId) Reflect.set(globalThis, STATE_KEY, { sessionId, enabled } satisfies CarriedState);
+	}
+
+	function startBridge(ctx: AnyCtx): void {
+		if (!sessionId || client) return;
+		enabled = true;
+		epoch++;
+		subscribeBus();
+		client = new BridgeClient({
+			socketPath: webUiPaths(webUiDir()).socket,
+			sessionId,
+			cwd: ctx.cwd ?? process.cwd(),
+			status: currentStatus,
+			onPrompt: (prompt) => handlePrompt(prompt),
+			onConnectionChange: (connected) => {
+				if (ctx.hasUI) ctx.ui.setStatus("pi-web-ui", connected ? "🌐 web" : "🌐 web (waiting for hub)");
+				if (connected) onConnected();
+			},
+			onHubError: (message) => {
+				if (ctx.hasUI) ctx.ui.notify(`pi-web-ui: ${message}`, "warning");
+			},
+		});
+		client.start();
+		carry();
+		void refreshCounts();
+	}
+
+	function stopBridge(ctx?: AnyCtx): void {
+		enabled = false;
+		epoch++;
+		client?.stop();
+		client = null;
+		unsubscribeBus();
+		for (const settle of pendingStatus.values()) settle(undefined);
+		pendingStatus.clear();
+		if (ctx?.hasUI) ctx.ui.setStatus("pi-web-ui", undefined);
+	}
+
+	function onConnected(): void {
+		registerImageTool();
+		const ack = Reflect.get(globalThis, RELOAD_ACK_KEY) as { sessionId: string } | undefined;
+		if (ack && ack.sessionId === sessionId) {
+			Reflect.deleteProperty(globalThis, RELOAD_ACK_KEY);
+			client?.send({ type: "message", role: "note", text: "✅ Reloaded." });
+		}
+		void refreshCounts();
+	}
+
+	// ── prompts from the web ──────────────────────────────────────────────────
+
+	function handlePrompt(prompt: PromptFromWeb): void {
+		if (!client) return;
+		if (isControlMessage(prompt.text, "/")) {
+			void runControl(prompt.text);
+			return;
+		}
+		const text = formatWebPrompt(prompt);
+		injected.push(text);
+		if (injected.length > 50) injected.shift();
+		if (busy) pi.sendUserMessage(text, { deliverAs: "steer" });
+		else pi.sendUserMessage(text);
+	}
+
+	async function runControl(text: string): Promise<void> {
+		let reply: string;
+		try {
+			reply = await runControlMessage(text, buildControlEnv(), WEB_COMMANDS, "/");
+		} catch (error) {
+			reply = `❌ Command failed: ${error instanceof Error ? error.message : String(error)}`;
+		}
+		client?.send({ type: "message", role: "note", text: reply });
+		pushStatus();
+	}
+
+	function buildControlEnv(): ControlEnv {
+		const ctx = ctxRef;
+		if (!ctx) throw new Error("the session is not ready yet; try again in a moment");
+		return {
+			isBusy: () => busy,
+			statusLines: () => [],
+			currentModel: () => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
+			availableModels: () =>
+				(ctx.modelRegistry.getAvailable() as Array<{ provider: string; id: string; name?: string }>).map((m) => ({
+					ref: `${m.provider}/${m.id}`,
+					provider: m.provider,
+					id: m.id,
+					...(m.name !== undefined ? { name: m.name } : {}),
+				})),
+			setModel: async (m) => {
+				const found = ctx.modelRegistry.find(m.provider, m.id);
+				if (!found) throw new Error(`model ${m.ref} is no longer available`);
+				return pi.setModel(found);
+			},
+			currentThinking: () => pi.getThinkingLevel(),
+			setThinking: (level) => {
+				pi.setThinkingLevel(level as AnyCtx);
+				return pi.getThinkingLevel();
+			},
+			requestReload: () => {
+				if (busy) {
+					reloadPending = true;
+					return "queued";
+				}
+				dispatchReload();
+				return "now";
+			},
+			interrupt: () => {
+				if (!busy) return false;
+				ctx.abort();
+				return true;
+			},
+		};
+	}
+
+	/** Only command handlers may call ctx.reload(), so dispatch the internal command. */
+	function dispatchReload(): void {
+		if (sessionId) Reflect.set(globalThis, RELOAD_ACK_KEY, { sessionId });
+		carry();
+		pi.sendUserMessage("/web-reload", { expandPromptTemplates: true });
+	}
+
+	pi.registerCommand("web-reload", {
+		description: "Reload Pi (used by the web UI's /reload)",
+		handler: async (_args: string, ctx: AnyCtx) => {
+			try {
+				await ctx.reload();
+			} catch (error) {
+				Reflect.deleteProperty(globalThis, RELOAD_ACK_KEY);
+				throw error;
+			}
+		},
+	});
+
+	// ── image tool (registered only while connected) ─────────────────────────
+
+	function registerImageTool(): void {
+		if (toolRegistered) return;
+		toolRegistered = true;
+		pi.registerTool({
+			name: "web_send_image",
+			label: "Send Image To Web UI",
+			description:
+				"Send one image to this session's web UI chat. Use only when the user asks to show an image or chart. " +
+				"Provide a local file path or base64 data. PNG, JPEG, GIF and WebP up to 8 MiB are accepted.",
+			promptSnippet: "Show an image (chart, screenshot) in the web UI chat",
+			parameters: Type.Object({
+				path: Type.Optional(Type.String({ description: "Local image file path" })),
+				base64: Type.Optional(Type.String({ description: "Base64 image data" })),
+				filename: Type.Optional(Type.String()),
+				caption: Type.Optional(Type.String()),
+			}),
+			async execute(_toolCallId, params, _signal, _onUpdate, ctx: AnyCtx) {
+				const fail = (text: string) => ({ content: [{ type: "text" as const, text }], details: { ok: false, error: text } });
+				if (!client?.connected) return fail("The web UI is not connected.");
+				if (Boolean(params.path) === Boolean(params.base64)) return fail("Provide exactly one of path or base64.");
+				let bytes: Buffer;
+				let filename = params.filename;
+				try {
+					if (params.path) {
+						const file = resolve(ctx?.cwd ?? process.cwd(), params.path);
+						const info = await stat(file);
+						if (!info.isFile() || info.size > MAX_IMAGE_BYTES) return fail("Image must be a regular file of at most 8 MiB.");
+						bytes = await readFile(file);
+						filename ??= basename(file);
+					} else {
+						bytes = Buffer.from(params.base64 as string, "base64");
+					}
+				} catch (error) {
+					return fail(`Could not read the image: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) return fail("Image must be non-empty and at most 8 MiB.");
+				const mediaType = sniffImage(bytes);
+				if (!mediaType) return fail("Not a supported image (PNG, JPEG, GIF or WebP).");
+				client.send({
+					type: "image",
+					mediaType,
+					...(filename ? { filename } : {}),
+					...(params.caption ? { caption: params.caption } : {}),
+					dataBase64: bytes.toString("base64"),
+				});
+				return { content: [{ type: "text" as const, text: "Image sent to the web UI." }], details: { ok: true, mediaType, bytes: bytes.length } };
+			},
+		});
+		try {
+			const active = pi.getActiveTools();
+			if (!active.includes("web_send_image")) pi.setActiveTools([...active, "web_send_image"]);
+		} catch {
+			// Older Pi versions activate dynamically registered tools on their own.
+		}
+	}
+
+	// ── mirrored events ───────────────────────────────────────────────────────
+
+	pi.on("agent_start", async (_event: AnyCtx, ctx: AnyCtx) => {
+		if (ctx) ctxRef = ctx;
+		busy = true;
+		pushStatus();
+		void refreshCounts();
+	});
+
+	pi.on("tool_execution_start", async (event: AnyCtx) => {
+		if (!client) return;
+		activity = String(event.toolName ?? "").slice(0, 60) || null;
+		client.send({ type: "tool", label: toolLabel(event.toolName, event.args) });
+		pushStatus();
+	});
+
+	pi.on("tool_execution_end", async (event: AnyCtx) => {
+		if (!client) return;
+		activity = null;
+		pushStatus();
+		if (/^(job_|watch_)/.test(String(event.toolName))) void refreshCounts();
+	});
+
+	pi.on("model_select", async () => pushStatus());
+
+	pi.on("message_end", async (event: AnyCtx) => {
+		if (!client) return;
+		const message = event.message;
+		const content = (Array.isArray(message.content) ? message.content : []) as Array<{ type: string; text?: string }>;
+		const text = content
+			.filter((part) => part.type === "text" && typeof part.text === "string")
+			.map((part) => part.text as string)
+			.join("")
+			.trim();
+
+		if (message.role === "custom") {
+			if (message.display === false) return;
+			client.send({ type: "message", role: "note", text: customNoteText(message.customType, message.details) });
+			void refreshCounts();
+			return;
+		}
+		if (message.role === "user") {
+			if (!text) return;
+			const index = injected.indexOf(text);
+			if (index >= 0) {
+				injected.splice(index, 1);
+				return;
+			}
+			const foreign = classifyForeignUserText(text);
+			client.send({ type: "message", role: "user", text: foreign.text, author: foreign.author });
+			return;
+		}
+		if (message.role === "assistant") {
+			if (message.stopReason === "error") {
+				const detail = typeof message.errorMessage === "string" ? message.errorMessage.slice(0, 300) : "request failed";
+				client.send({ type: "message", role: "note", text: `⚠️ Provider error: ${detail}` });
+			} else if (message.stopReason === "aborted") {
+				client.send({ type: "message", role: "note", text: "🛑 Agent interrupted" });
+			}
+			if (text) client.send({ type: "message", role: "assistant", text });
+		}
+	});
+
+	pi.on("agent_settled", async () => {
+		busy = false;
+		activity = null;
+		pushStatus();
+		void refreshCounts();
+		if (reloadPending) {
+			reloadPending = false;
+			dispatchReload();
+		}
+	});
+
+	pi.on("before_agent_start", async (event: AnyCtx) => {
+		if (!client?.connected) return;
+		const guidelines = event?.systemPromptOptions?.promptGuidelines;
+		if (Array.isArray(guidelines)) {
+			if (!guidelines.includes(TAG_GUIDELINE)) guidelines.push(TAG_GUIDELINE);
+			return;
+		}
+		return { systemPrompt: `${event.systemPrompt}\n\n${TAG_GUIDELINE}` };
+	});
+
+	// ── lifecycle ─────────────────────────────────────────────────────────────
+
+	pi.on("session_start", async (event: AnyCtx, ctx: AnyCtx) => {
+		ctxRef = ctx;
+		sessionId = ctx.sessionManager?.getSessionId?.() ?? null;
+		busy = false;
+		activity = null;
+		let start = false;
+		if (event?.reason === "reload") {
+			const carried = Reflect.get(globalThis, STATE_KEY) as CarriedState | undefined;
+			start = Boolean(carried?.enabled && carried.sessionId === sessionId);
+		} else if (event?.reason === "startup" || event?.reason === "new" || event?.reason === "resume") {
+			const optIn = await loadProjectOptIn(ctx.cwd ?? process.cwd());
+			start = optIn.autoStart;
+		}
+		if (start) startBridge(ctx);
+	});
+
+	pi.on("session_shutdown", async (event: AnyCtx) => {
+		// A reload replaces the runtime, so the next one reconnects; remember that it was on.
+		const keep = event?.reason === "reload" && enabled && sessionId !== null;
+		const carried: CarriedState | undefined = keep ? { sessionId: sessionId as string, enabled: true } : undefined;
+		stopBridge();
+		if (carried) Reflect.set(globalThis, STATE_KEY, carried);
+		else Reflect.deleteProperty(globalThis, STATE_KEY);
+		ctxRef = null;
+		sessionId = null;
+	});
+
+	pi.registerCommand("web", {
+		description: "Connect this session to the pi-web-ui hub: /web start | stop | status",
+		handler: async (args: string, ctx: AnyCtx) => {
+			ctxRef = ctx;
+			const sub = (args ?? "").trim().split(/\s+/)[0] || "status";
+			const say = (text: string, level: "info" | "warning" | "error" = "info"): void => {
+				if (ctx.hasUI) ctx.ui.notify(text, level);
+			};
+			if (sub === "start") {
+				if (client) return say("Already connected to the web hub.");
+				sessionId = ctx.sessionManager?.getSessionId?.() ?? sessionId;
+				startBridge(ctx);
+				return say(`Connecting to the web hub at ${webUiPaths(webUiDir()).socket}. If it is not running, start it with \`pi-web-ui serve\`; this session reconnects automatically.`);
+			}
+			if (sub === "stop") {
+				if (!client) return say("Not connected.");
+				stopBridge(ctx);
+				Reflect.deleteProperty(globalThis, STATE_KEY);
+				return say("Disconnected from the web hub.");
+			}
+			if (sub === "status") {
+				return say(client ? (client.connected ? "Connected to the web hub." : "Waiting for the web hub (retrying).") : "Not connected. Use /web start, or set {\"autoStart\": true} in .pi/web-ui.json.");
+			}
+			return say("Usage: /web start | stop | status", "warning");
+		},
+	});
+}

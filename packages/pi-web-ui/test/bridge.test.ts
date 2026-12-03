@@ -1,0 +1,415 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import piWebUi from "../src/bridge/index.ts";
+import { BridgeClient } from "../src/bridge/client.ts";
+import { classifyForeignUserText, customNoteText, formatWebPrompt, toolLabel } from "../src/bridge/format.ts";
+import type { AgentStatus, HubToBrowser } from "../src/protocol.ts";
+import { KEY, PNG, agentOf, agentsMsg, fixture, login, openBrowser } from "./helpers.ts";
+
+// ─── pure helpers ────────────────────────────────────────────────────────────
+
+test("web prompts are attributed like Discord and replies name the item they answer", () => {
+	const author = { id: "arnab", name: "Arnab", origin: "web" as const };
+	assert.equal(formatWebPrompt({ author, text: "go" }), "[Arnab (arnab)]: go");
+	assert.equal(formatWebPrompt({ author, text: "approved", replyTo: { title: "Spend ]cap" } }), "[Arnab (arnab)]: [Re: Spend  cap] approved");
+	// Names cannot forge extra attribution brackets or newlines.
+	assert.equal(formatWebPrompt({ author: { ...author, name: "A]\n[B" }, text: "x" }), "[A   B (arnab)]: x");
+});
+
+test("foreign user text is classified as Discord or terminal", () => {
+	assert.deepEqual(classifyForeignUserText("[Johnny (<@123456789012345678>)]: hi"), {
+		author: { id: "123456789012345678", name: "Johnny", origin: "discord" },
+		text: "hi",
+	});
+	assert.equal(classifyForeignUserText("[<@123456789012345678>]: hi").author.origin, "discord");
+	assert.deepEqual(classifyForeignUserText("plain typed text"), {
+		author: { id: "terminal", name: "Terminal", origin: "terminal" },
+		text: "plain typed text",
+	});
+});
+
+test("tool chips show paths but never commands or output", () => {
+	assert.equal(toolLabel("bash", { command: "cat /etc/shadow" }), "🔧 running a command");
+	assert.equal(toolLabel("read", { path: "/a/b.ts" }), "📄 reading /a/b.ts");
+	assert.equal(toolLabel("job_run", { command: "secret" }), "⚙️ job_run");
+	assert.equal(customNoteText("team-message", { senderName: "Dev Agent", status: "ok", secret: "x" }), "🔔 team-message · Dev Agent · ok");
+});
+
+// ─── client ──────────────────────────────────────────────────────────────────
+
+test("the bridge client queues while the hub is down, then delivers after connecting with a status snapshot", async () => {
+	let fx = await fixture();
+	const dir = fx.dir;
+	const registry = fx.registry;
+	const socketPath = fx.hub.socketPath;
+	await fx.hub.stop();
+
+	const connections: boolean[] = [];
+	let onConnected: () => void = () => undefined;
+	const connectedOnce = new Promise<void>((resolveConnected) => {
+		onConnected = resolveConnected;
+	});
+	let busy = false;
+	const client = new BridgeClient({
+		socketPath,
+		sessionId: KEY,
+		cwd: "/work/ml",
+		status: () => ({ busy }),
+		onPrompt: () => undefined,
+		onConnectionChange: (connected) => {
+			connections.push(connected);
+			if (connected) onConnected();
+		},
+		reconnectBaseMs: 20,
+	});
+	client.start();
+	client.send({ type: "message", role: "assistant", text: "while down" });
+	client.send({ type: "status", status: { busy: true } });
+	busy = true;
+
+	fx = await fixture(dir, registry);
+	try {
+		await connectedOnce;
+		const browser = await openBrowser(fx, (await login(fx)).cookie ?? "");
+		browser.send({ type: "open", agentKey: KEY });
+		// The queued message was delivered after the reconnect and the snapshot reflects state at connect time.
+		const history = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
+		assert.deepEqual(history.messages.map((m) => m.text), ["while down"]);
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.state === "busy");
+		assert.deepEqual(connections, [true]);
+		client.stop();
+		await browser.next((m) => agentsMsg(m) && agentOf(m)?.state === "offline");
+		browser.close();
+	} finally {
+		client.stop();
+		await fx.cleanup();
+	}
+});
+
+// ─── extension against a real hub, with a fake Pi ────────────────────────────
+
+type Handler = (event: any, ctx: any) => unknown;
+
+function fakePi() {
+	const handlers = new Map<string, Handler[]>();
+	const busHandlers = new Map<string, Array<(event: any) => void>>();
+	const commands = new Map<string, { handler: (args: string, ctx: any) => unknown }>();
+	const tools = new Map<string, any>();
+	const sent: Array<{ text: string; options?: any }> = [];
+	const sentWaiters: Array<{ count: number; resolve: () => void }> = [];
+	const modelCalls: string[] = [];
+	let thinking = "medium";
+	const events = {
+		on(channel: string, handler: (event: any) => void) {
+			const list = busHandlers.get(channel) ?? [];
+			list.push(handler);
+			busHandlers.set(channel, list);
+			return () => {
+				busHandlers.set(channel, (busHandlers.get(channel) ?? []).filter((h) => h !== handler));
+			};
+		},
+		emit(channel: string, payload: any) {
+			for (const handler of busHandlers.get(channel) ?? []) handler(payload);
+		},
+	};
+	const pi: any = {
+		events,
+		on(name: string, handler: Handler) {
+			handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+		},
+		registerCommand(name: string, spec: any) {
+			commands.set(name, spec);
+		},
+		registerTool(spec: any) {
+			tools.set(spec.name, spec);
+		},
+		sendUserMessage(text: string, options?: any) {
+			sent.push({ text, options });
+			for (const waiter of sentWaiters.splice(0)) {
+				if (sent.length >= waiter.count) waiter.resolve();
+				else sentWaiters.push(waiter);
+			}
+		},
+		getThinkingLevel: () => thinking,
+		setThinkingLevel: (level: string) => {
+			thinking = level;
+		},
+		setModel: async (model: any) => {
+			modelCalls.push(`${model.provider}/${model.id}`);
+			return true;
+		},
+		getActiveTools: () => ["read", ...tools.keys()],
+		setActiveTools: () => undefined,
+	};
+	const fire = async (name: string, event: any, ctx: any) => {
+		for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
+	};
+	const waitSent = (count: number): Promise<void> =>
+		sent.length >= count ? Promise.resolve() : new Promise<void>((resolve) => sentWaiters.push({ count, resolve }));
+	return { pi, fire, commands, tools, sent, modelCalls, events, busHandlers, waitSent };
+}
+
+function fakeCtx(cwd: string, abort: () => void = () => undefined) {
+	const status: Record<string, string | undefined> = {};
+	return {
+		cwd,
+		hasUI: true,
+		model: { provider: "anthropic", id: "sonnet" },
+		modelRegistry: {
+			getAvailable: () => [
+				{ provider: "anthropic", id: "sonnet", name: "Sonnet" },
+				{ provider: "anthropic", id: "opus", name: "Opus" },
+			],
+			find: (provider: string, id: string) => ({ provider, id }),
+		},
+		sessionManager: { getSessionId: () => KEY },
+		getContextUsage: () => ({ tokens: 100, contextWindow: 1000, percent: 10 }),
+		abort,
+		reload: async () => undefined,
+		ui: {
+			setStatus: (key: string, value: string | undefined) => {
+				status[key] = value;
+			},
+			notify: () => undefined,
+		},
+		status,
+	};
+}
+
+async function withExtension(
+	run: (env: {
+		fx: Awaited<ReturnType<typeof fixture>>;
+		browser: Awaited<ReturnType<typeof openBrowser>>;
+		fake: ReturnType<typeof fakePi>;
+		ctx: ReturnType<typeof fakeCtx>;
+		cwd: string;
+	}) => Promise<void>,
+): Promise<void> {
+	const fx = await fixture();
+	const cwd = await mkdtemp(join(tmpdir(), "pwu-cwd-"));
+	await mkdir(join(cwd, ".pi"), { recursive: true });
+	await writeFile(join(cwd, ".pi", "web-ui.json"), JSON.stringify({ autoStart: true }));
+	const previous = process.env.PI_WEB_UI_DIR;
+	process.env.PI_WEB_UI_DIR = fx.dir;
+	const fake = fakePi();
+	piWebUi(fake.pi);
+	const ctx = fakeCtx(cwd);
+	try {
+		const browser = await openBrowser(fx, (await login(fx)).cookie ?? "");
+		browser.send({ type: "open", agentKey: KEY });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
+		await fake.fire("session_start", { reason: "startup" }, ctx);
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.connected === true, "bridge connect");
+		await run({ fx, browser, fake, ctx, cwd });
+		await fake.fire("session_shutdown", { reason: "quit" }, ctx);
+		browser.close();
+	} finally {
+		if (previous === undefined) delete process.env.PI_WEB_UI_DIR;
+		else process.env.PI_WEB_UI_DIR = previous;
+		await fx.cleanup();
+		await rm(cwd, { recursive: true, force: true });
+	}
+}
+
+const messageWith = (text: string) => (m: HubToBrowser): m is Extract<HubToBrowser, { type: "message" }> =>
+	m.type === "message" && m.message.text === text;
+
+test("a project that did not opt in never connects", async () => {
+	const fx = await fixture();
+	const cwd = await mkdtemp(join(tmpdir(), "pwu-cwd-"));
+	const previous = process.env.PI_WEB_UI_DIR;
+	process.env.PI_WEB_UI_DIR = fx.dir;
+	const fake = fakePi();
+	piWebUi(fake.pi);
+	try {
+		const browser = await openBrowser(fx, (await login(fx)).cookie ?? "");
+		await browser.waitFor(agentsMsg);
+		await fake.fire("session_start", { reason: "startup" }, fakeCtx(cwd));
+		// A second, deterministic round trip proves nothing connected in between.
+		browser.send({ type: "pin", agentKey: KEY, on: true });
+		const after = await browser.next(agentsMsg);
+		assert.equal(agentOf(after as Extract<HubToBrowser, { type: "agents" }>)?.connected, false);
+		assert.equal(fake.tools.size, 0);
+		browser.close();
+	} finally {
+		if (previous === undefined) delete process.env.PI_WEB_UI_DIR;
+		else process.env.PI_WEB_UI_DIR = previous;
+		await fx.cleanup();
+		await rm(cwd, { recursive: true, force: true });
+	}
+});
+
+test("web prompts reach the agent attributed, are not echoed back, and the reply is mirrored", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		browser.send({ type: "send", agentKey: KEY, text: "run the tests" });
+		await browser.waitFor(messageWith("run the tests"));
+		// The prompt is injected by the bridge; wait for it through the fake.
+		await fake.waitSent(1);
+		assert.equal(fake.sent[0]?.text, "[Arnab (arnab)]: run the tests");
+		assert.equal(fake.sent[0]?.options, undefined);
+
+		await fake.fire("agent_start", {}, ctx);
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.state === "busy");
+		// Pi reports the injected prompt as a user message; it must not appear twice.
+		await fake.fire("message_end", { message: { role: "user", content: [{ type: "text", text: "[Arnab (arnab)]: run the tests" }] } }, ctx);
+		await fake.fire("tool_execution_start", { toolName: "read", args: { path: "/a.ts" } }, ctx);
+		await fake.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "[Review Needed] Ship it?\nAll green." }] } }, ctx);
+		const tool = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "tool");
+		assert.equal(tool.message.text, "📄 reading /a.ts");
+		const reply = await browser.waitFor(messageWith("[Review Needed] Ship it?\nAll green."));
+		assert.equal(reply.message.role, "assistant");
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.flags === 1);
+
+		// While busy, a second web prompt steers the running turn.
+		browser.send({ type: "send", agentKey: KEY, text: "also lint" });
+		await browser.waitFor(messageWith("also lint"));
+		await fake.waitSent(2);
+		assert.deepEqual(fake.sent[1]?.options, { deliverAs: "steer" });
+
+		await fake.fire("agent_settled", {}, ctx);
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.state === "idle");
+
+		// A prompt typed in the terminal is mirrored as a user message from the terminal.
+		await fake.fire("message_end", { message: { role: "user", content: [{ type: "text", text: "typed locally" }] } }, ctx);
+		const typed = await browser.waitFor(messageWith("typed locally"));
+		assert.equal(typed.message.author?.origin, "terminal");
+
+		const echoes = fake.sent.length;
+		assert.equal(echoes, 2);
+	});
+});
+
+test("slash commands are handled by the bridge and never reach the model", async () => {
+	let aborted = 0;
+	await withExtension(async ({ browser, fake, ctx }) => {
+		(ctx as any).abort = () => {
+			aborted++;
+		};
+		browser.send({ type: "send", agentKey: KEY, text: "/thinking high" });
+		const note = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "note");
+		assert.match(note.message.text, /high/);
+		assert.equal(fake.pi.getThinkingLevel(), "high");
+
+		browser.send({ type: "send", agentKey: KEY, text: "/model opus" });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "note" && /opus/i.test(m.message.text));
+		assert.deepEqual(fake.modelCalls, ["anthropic/opus"]);
+
+		browser.send({ type: "send", agentKey: KEY, text: "/nonsense" });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "note" && /Unknown command/.test(m.message.text));
+
+		browser.send({ type: "send", agentKey: KEY, text: "/help" });
+		const help = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "note" && /\/reload/.test(m.message.text));
+		assert.doesNotMatch(help.message.text, /\/status/);
+
+		// /stop interrupts only a running turn.
+		browser.send({ type: "send", agentKey: KEY, text: "/stop" });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "note" && /Nothing is running/.test(m.message.text));
+		assert.equal(aborted, 0);
+		await fake.fire("agent_start", {}, ctx);
+		browser.send({ type: "send", agentKey: KEY, text: "/stop" });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "note" && /Interrupting/.test(m.message.text));
+		assert.equal(aborted, 1);
+		assert.equal(fake.sent.length, 0, "no command was forwarded to the model");
+
+		// A path is an ordinary message, not a command.
+		await fake.fire("agent_settled", {}, ctx);
+		browser.send({ type: "send", agentKey: KEY, text: "/home/me/file.txt is broken" });
+		await browser.waitFor(messageWith("/home/me/file.txt is broken"));
+	});
+	assert.equal(aborted, 1);
+});
+
+test("/reload dispatches the internal command, and the next runtime acknowledges after reconnecting", async () => {
+	await withExtension(async ({ browser, fake, ctx, fx }) => {
+		browser.send({ type: "send", agentKey: KEY, text: "/reload" });
+		await fake.waitSent(1);
+		assert.deepEqual(fake.sent[0], { text: "/web-reload", options: { expandPromptTemplates: true } });
+
+		// Simulate Pi replacing the runtime: shutdown(reload) then a fresh extension instance.
+		await fake.fire("session_shutdown", { reason: "reload" }, ctx);
+		await browser.next((m) => agentsMsg(m) && agentOf(m)?.connected === false);
+		const next = fakePi();
+		piWebUi(next.pi);
+		await next.fire("session_start", { reason: "reload" }, ctx);
+		await browser.waitFor(messageWith("✅ Reloaded."));
+		const agents = await browser.next((m) => agentsMsg(m) && agentOf(m)?.connected === true);
+		assert.ok(agents);
+		await next.fire("session_shutdown", { reason: "quit" }, ctx);
+		void fx;
+	});
+});
+
+test("the image tool exists only once connected and accepts only real images", async () => {
+	await withExtension(async ({ browser, fake, ctx, cwd }) => {
+		const tool = fake.tools.get("web_send_image");
+		assert.ok(tool, "registered after the bridge connected");
+		await writeFile(join(cwd, "chart.png"), PNG);
+		await writeFile(join(cwd, "fake.png"), "<svg onload=alert(1)>");
+
+		const ok = await tool.execute("1", { path: "chart.png", caption: "accuracy" }, undefined, undefined, ctx);
+		assert.equal(ok.details.ok, true);
+		const image = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "image");
+		assert.equal(image.message.image?.mediaType, "image/png");
+		assert.equal(image.message.text, "accuracy");
+
+		const bad = await tool.execute("2", { path: "fake.png" }, undefined, undefined, ctx);
+		assert.equal(bad.details.ok, false);
+		const both = await tool.execute("3", { path: "chart.png", base64: "AA==" }, undefined, undefined, ctx);
+		assert.equal(both.details.ok, false);
+		const missing = await tool.execute("4", { path: "nope.png" }, undefined, undefined, ctx);
+		assert.equal(missing.details.ok, false);
+	});
+});
+
+test("the tag guideline is added only while connected", async () => {
+	await withExtension(async ({ fake, ctx }) => {
+		const options = { promptGuidelines: [] as string[] };
+		await fake.fire("before_agent_start", { systemPrompt: "base", systemPromptOptions: options }, ctx);
+		assert.equal(options.promptGuidelines.length, 1);
+		assert.match(options.promptGuidelines[0] ?? "", /\[Review Needed\]/);
+	});
+	const fake = fakePi();
+	piWebUi(fake.pi);
+	const options = { promptGuidelines: [] as string[] };
+	await fake.fire("before_agent_start", { systemPrompt: "base", systemPromptOptions: options }, fakeCtx("/tmp"));
+	assert.equal(options.promptGuidelines.length, 0);
+});
+
+test("job and watch counts come from the status APIs without polling", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		// Answer the bridge's status requests the way pi-background-jobs and pi-watch do.
+		fake.events.on("pi-background-jobs:request:v1", (event) => {
+			fake.events.emit("pi-background-jobs:response:v1", {
+				schema_version: "pi-background-jobs.extension-response.v1",
+				request_id: event.request_id,
+				operation: "status",
+				ok: true,
+				result: { tasks: [{ id: "a", name: "x", status: "running" }, { id: "b", name: "y", status: "exited" }] },
+			});
+		});
+		fake.events.on("pi-watch:request:v1", (event) => {
+			fake.events.emit("pi-watch:response:v1", {
+				schema_version: "pi-watch.extension-response.v1",
+				request_id: event.request_id,
+				operation: "status",
+				ok: true,
+				result: { watches: [{ id: "w", name: "w", status: "running" }, { id: "p", name: "p", status: "paused" }] },
+			});
+		});
+		await fake.fire("agent_start", {}, ctx);
+		const status = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.jobs === 1 && agentOf(m)?.watches === 1);
+		assert.equal(agentOf(status)?.model, "anthropic/sonnet");
+		assert.equal(agentOf(status)?.contextPercent, 10);
+
+		fake.events.emit("subagents:started", { id: "s1" });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.subagents === 1);
+		fake.events.emit("subagents:completed", { id: "s1" });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.subagents === 0);
+	});
+});
+
+export type { AgentStatus };

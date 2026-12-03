@@ -1,0 +1,806 @@
+import { chmod, readFile, rm, stat } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { createRequire } from "node:module";
+import { connect } from "node:net";
+import type { AddressInfo } from "node:net";
+import { basename, dirname, extname, join, normalize, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { WebSocket, WebSocketServer } from "ws";
+
+import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
+import type { WebUiConfig, WebUiPaths } from "../config.ts";
+import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
+import { PROTOCOL_VERSION, parseTags } from "../protocol.ts";
+import type {
+	AgentState,
+	AgentStatus,
+	AgentSummary,
+	BridgeToHub,
+	BrowserToHub,
+	ChatMessage,
+	HubToBridge,
+	HubToBrowser,
+	MessageAuthor,
+	UserInfo,
+} from "../protocol.ts";
+import { HubStore, isValidAgentKey, previewOf } from "./store.ts";
+import type { RegistryAgent, RegistrySource } from "./registry.ts";
+
+const COOKIE_NAME = "pi_web_session";
+const MAX_JSON_BODY = 4096;
+const MAX_TEXT_CHARS = 20_000;
+const MAX_BRIDGE_PAYLOAD = 16 * 1024 * 1024;
+const HEARTBEAT_MS = 20_000;
+const HISTORY_PAGE = 200;
+const OLDER_PAGE = 100;
+
+const SECURITY_HEADERS: Record<string, string> = {
+	"Content-Security-Policy":
+		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+	"X-Content-Type-Options": "nosniff",
+	"Referrer-Policy": "no-referrer",
+	"X-Frame-Options": "DENY",
+};
+
+const CONTENT_TYPES: Record<string, string> = {
+	".html": "text/html; charset=utf-8",
+	".js": "text/javascript; charset=utf-8",
+	".mjs": "text/javascript; charset=utf-8",
+	".css": "text/css; charset=utf-8",
+	".woff2": "font/woff2",
+	".woff": "font/woff",
+	".ttf": "font/ttf",
+	".svg": "image/svg+xml",
+	".png": "image/png",
+	".ico": "image/x-icon",
+};
+
+export interface HubOptions {
+	config: WebUiConfig;
+	paths: WebUiPaths;
+	registry?: RegistrySource;
+	registryPollMs?: number;
+	/** Directory of the browser app; defaults to the package's web/ folder. */
+	webRoot?: string;
+	/** Vendored library files keyed by URL path, e.g. `/vendor/marked.js`. */
+	vendor?: Record<string, string>;
+	/** Directory served under /vendor/fonts/. */
+	fontsDir?: string;
+}
+
+interface LiveAgent {
+	ws: WebSocket;
+	status: AgentStatus;
+	cwd: string;
+	pid: number;
+	connectedAt: string;
+	idleSince?: string;
+	alive: boolean;
+}
+
+interface BrowserConn {
+	ws: WebSocket;
+	user: UserInfo;
+	openKey?: string;
+	alive: boolean;
+}
+
+function defaultVendor(): { files: Record<string, string>; fontsDir: string } {
+	const require = createRequire(import.meta.url);
+	const dirOf = (name: string): string => dirname(require.resolve(name));
+	const marked = dirOf("marked");
+	const purify = dirOf("dompurify");
+	const katex = dirOf("katex");
+	return {
+		files: {
+			"/vendor/marked.js": join(marked, "marked.esm.js"),
+			"/vendor/purify.js": join(purify, "purify.es.mjs"),
+			"/vendor/katex.mjs": join(katex, "katex.mjs"),
+			"/vendor/katex.css": join(katex, "katex.min.css"),
+		},
+		fontsDir: join(katex, "fonts"),
+	};
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+	const cookies: Record<string, string> = {};
+	for (const part of (header ?? "").split(";")) {
+		const index = part.indexOf("=");
+		if (index > 0) cookies[part.slice(0, index).trim()] = part.slice(index + 1).trim();
+	}
+	return cookies;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export class Hub {
+	readonly store: HubStore;
+	readonly sessions: SessionStore;
+	private readonly options: HubOptions;
+	private readonly throttle = new LoginThrottle();
+	private readonly webRoot: string;
+	private readonly vendor: Record<string, string>;
+	private readonly fontsDir: string;
+	private registry = new Map<string, RegistryAgent>();
+	private registrySignature = "";
+	private live = new Map<string, LiveAgent>();
+	private browsers = new Set<BrowserConn>();
+	private httpServer: Server | undefined;
+	private agentServer: Server | undefined;
+	private browserWss: WebSocketServer | undefined;
+	private agentWss: WebSocketServer | undefined;
+	private heartbeat: NodeJS.Timeout | undefined;
+	private registryTimer: NodeJS.Timeout | undefined;
+	private agentsTimer: NodeJS.Timeout | undefined;
+	private stopped = false;
+
+	constructor(options: HubOptions) {
+		this.options = options;
+		this.store = new HubStore(options.paths, options.config.history.maxMessagesPerAgent);
+		this.sessions = new SessionStore(options.paths.sessionsFile);
+		this.webRoot = resolve(options.webRoot ?? join(dirname(fileURLToPath(import.meta.url)), "..", "..", "web"));
+		if (options.vendor) {
+			this.vendor = options.vendor;
+			this.fontsDir = options.fontsDir ?? "";
+		} else {
+			const defaults = defaultVendor();
+			this.vendor = defaults.files;
+			this.fontsDir = defaults.fontsDir;
+		}
+	}
+
+	get port(): number {
+		return (this.httpServer?.address() as AddressInfo | null)?.port ?? 0;
+	}
+
+	get socketPath(): string {
+		return this.options.paths.socket;
+	}
+
+	// ── lifecycle ──────────────────────────────────────────────────────────────
+
+	async start(): Promise<void> {
+		await this.store.load();
+		await this.sessions.load();
+		await this.refreshRegistry();
+
+		await this.claimSocket();
+		this.agentWss = new WebSocketServer({ noServer: true, maxPayload: MAX_BRIDGE_PAYLOAD });
+		this.agentServer = createServer((_req, res) => {
+			res.writeHead(404).end();
+		});
+		this.agentServer.on("upgrade", (req, socket, head) => {
+			if (new URL(req.url ?? "/", "http://hub").pathname !== "/agent") {
+				socket.destroy();
+				return;
+			}
+			this.agentWss?.handleUpgrade(req, socket, head, (ws) => this.onBridgeConnection(ws));
+		});
+		await new Promise<void>((resolveListen, rejectListen) => {
+			this.agentServer?.once("error", rejectListen);
+			this.agentServer?.listen(this.options.paths.socket, () => resolveListen());
+		});
+		await chmod(this.options.paths.socket, 0o600);
+
+		this.browserWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+		this.httpServer = createServer((req, res) => {
+			this.handleHttp(req, res).catch((error) => {
+				console.error("[pi-web-ui] request failed:", error);
+				if (!res.headersSent) this.json(res, 500, { error: "Internal error" });
+				else res.end();
+			});
+		});
+		this.httpServer.on("upgrade", (req, socket, head) => {
+			const user = this.authenticate(req);
+			const url = new URL(req.url ?? "/", "http://hub");
+			if (url.pathname !== "/ws" || !user || !this.originOk(req, true)) {
+				socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+				socket.destroy();
+				return;
+			}
+			this.browserWss?.handleUpgrade(req, socket, head, (ws) => this.onBrowserConnection(ws, user));
+		});
+		await new Promise<void>((resolveListen, rejectListen) => {
+			this.httpServer?.once("error", rejectListen);
+			this.httpServer?.listen(this.options.config.server.port, this.options.config.server.host, () => resolveListen());
+		});
+
+		this.heartbeat = setInterval(() => this.pingAll(), HEARTBEAT_MS);
+		this.heartbeat.unref();
+		this.registryTimer = setInterval(() => void this.refreshRegistry(true), this.options.registryPollMs ?? 3000);
+		this.registryTimer.unref();
+	}
+
+	async stop(): Promise<void> {
+		this.stopped = true;
+		for (const timer of [this.heartbeat, this.registryTimer, this.agentsTimer]) if (timer) clearTimeout(timer);
+		for (const browser of this.browsers) browser.ws.terminate();
+		for (const agent of this.live.values()) agent.ws.terminate();
+		this.browserWss?.close();
+		this.agentWss?.close();
+		await Promise.all([
+			new Promise<void>((done) => (this.httpServer ? this.httpServer.close(() => done()) : done())),
+			new Promise<void>((done) => (this.agentServer ? this.agentServer.close(() => done()) : done())),
+		]);
+		this.httpServer?.closeAllConnections();
+		await rm(this.options.paths.socket, { force: true });
+		await this.store.flush();
+	}
+
+	/** Removes a stale socket file, but refuses to start when another hub is listening on it. */
+	private async claimSocket(): Promise<void> {
+		const path = this.options.paths.socket;
+		try {
+			await stat(path);
+		} catch {
+			return;
+		}
+		const alive = await new Promise<boolean>((done) => {
+			const probe = connect(path);
+			probe.once("connect", () => {
+				probe.destroy();
+				done(true);
+			});
+			probe.once("error", () => done(false));
+		});
+		if (alive) throw new Error(`another pi-web-ui hub is already listening on ${path}`);
+		await rm(path, { force: true });
+	}
+
+	// ── registry ───────────────────────────────────────────────────────────────
+
+	private async refreshRegistry(notify = false): Promise<void> {
+		if (!this.options.registry || this.stopped) return;
+		let agents: RegistryAgent[];
+		try {
+			agents = await this.options.registry();
+		} catch (error) {
+			console.error("[pi-web-ui] registry read failed:", error);
+			return;
+		}
+		const signature = JSON.stringify(agents);
+		if (signature === this.registrySignature) return;
+		this.registrySignature = signature;
+		this.registry = new Map(agents.map((agent) => [agent.sessionId, agent]));
+		for (const agent of agents) {
+			if (isValidAgentKey(agent.sessionId)) {
+				this.store.rememberAgent(agent.sessionId, {
+					name: agent.name,
+					cwd: agent.cwd,
+					registryId: agent.registryId,
+					teams: agent.teams,
+				});
+			}
+		}
+		if (notify) this.scheduleAgents();
+	}
+
+	// ── HTTP ───────────────────────────────────────────────────────────────────
+
+	private json(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+		res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...SECURITY_HEADERS, ...headers });
+		res.end(JSON.stringify(body));
+	}
+
+	private readBody(req: IncomingMessage): Promise<string> {
+		return new Promise((resolveBody, rejectBody) => {
+			let size = 0;
+			const chunks: Buffer[] = [];
+			req.on("data", (chunk: Buffer) => {
+				size += chunk.length;
+				if (size > MAX_JSON_BODY) {
+					rejectBody(new Error("body too large"));
+					req.destroy();
+					return;
+				}
+				chunks.push(chunk);
+			});
+			req.on("end", () => resolveBody(Buffer.concat(chunks).toString("utf8")));
+			req.on("error", rejectBody);
+		});
+	}
+
+	private originOk(req: IncomingMessage, required: boolean): boolean {
+		const origin = req.headers.origin;
+		if (!origin) return !required;
+		try {
+			return new URL(origin).host === req.headers.host;
+		} catch {
+			return false;
+		}
+	}
+
+	private authenticate(req: IncomingMessage): UserInfo | undefined {
+		const token = parseCookies(req.headers.cookie)[COOKIE_NAME];
+		const id = this.sessions.get(token);
+		const user = id ? this.options.config.users[id] : undefined;
+		return id && user ? { id, displayName: user.displayName } : undefined;
+	}
+
+	private sessionCookie(token: string, maxAgeSeconds: number): string {
+		const secure = this.options.config.server.secure ? "; Secure" : "";
+		return `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}${secure}`;
+	}
+
+	private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+		const url = new URL(req.url ?? "/", "http://hub");
+		const path = url.pathname;
+
+		if (path === "/api/login" && req.method === "POST") return this.login(req, res);
+		if (path === "/api/logout" && req.method === "POST") {
+			if (!this.originOk(req, false)) return this.json(res, 403, { error: "Bad origin" });
+			await this.sessions.destroy(parseCookies(req.headers.cookie)[COOKIE_NAME]);
+			return this.json(res, 200, { ok: true }, { "Set-Cookie": this.sessionCookie("", 0) });
+		}
+		if (path === "/api/me" && req.method === "GET") {
+			const user = this.authenticate(req);
+			return user ? this.json(res, 200, { user }) : this.json(res, 401, { error: "Not signed in" });
+		}
+		if (path.startsWith("/api/image/") && req.method === "GET") {
+			if (!this.authenticate(req)) return this.json(res, 401, { error: "Not signed in" });
+			const image = await this.store.readImage(path.slice("/api/image/".length));
+			if (!image) return this.json(res, 404, { error: "Not found" });
+			res.writeHead(200, {
+				"Content-Type": image.mediaType,
+				"Content-Length": image.bytes.length,
+				"Cache-Control": "private, max-age=31536000, immutable",
+				...SECURITY_HEADERS,
+				"Content-Security-Policy": "default-src 'none'; sandbox",
+			});
+			res.end(image.bytes);
+			return;
+		}
+		if (path.startsWith("/api/")) return this.json(res, 404, { error: "Not found" });
+		if (req.method !== "GET" && req.method !== "HEAD") return this.json(res, 405, { error: "Method not allowed" });
+		return this.serveStatic(path, req, res);
+	}
+
+	private async login(req: IncomingMessage, res: ServerResponse): Promise<void> {
+		if (!this.originOk(req, false)) return this.json(res, 403, { error: "Bad origin" });
+		if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return this.json(res, 415, { error: "Expected JSON" });
+		let body: unknown;
+		try {
+			body = JSON.parse(await this.readBody(req));
+		} catch {
+			return this.json(res, 400, { error: "Invalid request" });
+		}
+		if (!isRecord(body) || typeof body.user !== "string" || typeof body.password !== "string" || body.user.length > 64 || body.password.length > 256) {
+			return this.json(res, 400, { error: "Invalid request" });
+		}
+		const waitMs = this.throttle.retryAfterMs(body.user);
+		if (waitMs > 0) {
+			const seconds = Math.ceil(waitMs / 1000);
+			return this.json(res, 429, { error: `Too many attempts; try again in ${seconds}s`, retryAfter: seconds }, { "Retry-After": String(seconds) });
+		}
+		const user = this.options.config.users[body.user];
+		const ok = user ? await verifyPassword(body.password, user.passwordHash) : await verifyAgainstDummy(body.password);
+		if (!ok || !user) {
+			this.throttle.recordFailure(body.user);
+			return this.json(res, 401, { error: "Invalid username or password" });
+		}
+		this.throttle.recordSuccess(body.user);
+		const { token } = await this.sessions.create(body.user);
+		const info: UserInfo = { id: body.user, displayName: user.displayName };
+		return this.json(res, 200, { user: info }, { "Set-Cookie": this.sessionCookie(token, Math.floor(SESSION_TTL_MS / 1000)) });
+	}
+
+	private async serveStatic(path: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+		let file: string | undefined;
+		if (this.vendor[path]) file = this.vendor[path];
+		else if (path.startsWith("/vendor/fonts/")) {
+			const name = path.slice("/vendor/fonts/".length);
+			if (this.fontsDir && name === basename(name) && /^[\w.-]+$/.test(name)) file = join(this.fontsDir, name);
+		} else {
+			const relative = path === "/" ? "index.html" : normalize(decodeURIComponent(path)).replace(/^[/\\]+/, "");
+			const candidate = resolve(this.webRoot, relative);
+			if (candidate === this.webRoot || candidate.startsWith(this.webRoot + sep)) file = candidate;
+		}
+		let bytes: Buffer | undefined;
+		if (file) {
+			try {
+				bytes = await readFile(file);
+			} catch {
+				bytes = undefined;
+			}
+		}
+		if (!file || !bytes) {
+			res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });
+			res.end("Not found");
+			return;
+		}
+		res.writeHead(200, {
+			"Content-Type": CONTENT_TYPES[extname(file).toLowerCase()] ?? "application/octet-stream",
+			"Content-Length": bytes.length,
+			"Cache-Control": "no-cache",
+			...SECURITY_HEADERS,
+		});
+		res.end(req.method === "HEAD" ? undefined : bytes);
+	}
+
+	// ── agent summaries ────────────────────────────────────────────────────────
+
+	private agentKeysFor(user: string): string[] {
+		const keys = new Set<string>([...this.registry.keys(), ...this.live.keys()]);
+		for (const key of Object.keys(this.store.knownAgents())) if (this.store.isPinned(user, key)) keys.add(key);
+		return [...keys].filter(isValidAgentKey);
+	}
+
+	private async summary(user: string, key: string): Promise<AgentSummary> {
+		const reg = this.registry.get(key);
+		const known = this.store.knownAgents()[key];
+		const live = this.live.get(key);
+		const cwd = live?.cwd ?? reg?.cwd ?? known?.cwd;
+		const name = reg?.name ?? known?.name ?? (cwd ? basename(cwd) : key.slice(0, 8));
+		const state: AgentState = live ? (live.status.busy ? "busy" : "idle") : "offline";
+		const flags = this.store.flagSummary(key);
+		const lastMessageAt = await this.store.lastMessageAt(key);
+		const alias = this.store.alias(key);
+		const status = live?.status;
+		return {
+			key,
+			name,
+			...(alias ? { alias } : {}),
+			teams: reg?.teams ?? known?.teams ?? [],
+			...(cwd ? { cwd } : {}),
+			...(reg ? { registryId: reg.registryId } : known?.registryId ? { registryId: known.registryId } : {}),
+			state,
+			connected: Boolean(live),
+			...(status?.activity ? { activity: status.activity } : {}),
+			...(status?.model ? { model: status.model } : {}),
+			...(status?.thinking ? { thinking: status.thinking } : {}),
+			...(typeof status?.contextPercent === "number" ? { contextPercent: status.contextPercent } : {}),
+			jobs: status?.jobs ?? 0,
+			watches: status?.watches ?? 0,
+			subagents: status?.subagents ?? 0,
+			...(live?.idleSince ? { idleSince: live.idleSince } : {}),
+			...(lastMessageAt ? { lastMessageAt } : {}),
+			flags: flags.flags,
+			...(flags.flagTitle !== undefined ? { flagTitle: flags.flagTitle } : {}),
+			highlights: flags.highlights,
+			unread: await this.store.unread(user, key),
+			pinned: this.store.isPinned(user, key),
+		};
+	}
+
+	private async agentsMessage(user: string): Promise<HubToBrowser> {
+		const keys = this.agentKeysFor(user);
+		const agents = await Promise.all(keys.map((key) => this.summary(user, key)));
+		const teams = [...new Set(agents.flatMap((agent) => agent.teams))].sort((a, b) => a.localeCompare(b));
+		return { type: "agents", agents, teams };
+	}
+
+	private send(ws: WebSocket, message: HubToBrowser | HubToBridge): void {
+		if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+	}
+
+	private scheduleAgents(): void {
+		if (this.agentsTimer || this.stopped) return;
+		this.agentsTimer = setTimeout(() => {
+			this.agentsTimer = undefined;
+			void this.broadcastAgents();
+		}, 100);
+	}
+
+	private async broadcastAgents(): Promise<void> {
+		for (const browser of this.browsers) {
+			try {
+				this.send(browser.ws, await this.agentsMessage(browser.user.id));
+			} catch (error) {
+				console.error("[pi-web-ui] agents broadcast failed:", error);
+			}
+		}
+	}
+
+	private broadcastToViewers(key: string, message: (browser: BrowserConn) => HubToBrowser): void {
+		for (const browser of this.browsers) if (browser.openKey === key) this.send(browser.ws, message(browser));
+	}
+
+	private broadcastMarks(key: string): void {
+		this.broadcastToViewers(key, (browser) => ({ type: "marks", agentKey: key, marks: this.store.marksFor(key, browser.user.id) }));
+		this.scheduleAgents();
+	}
+
+	private async appendAndBroadcast(key: string, input: Parameters<HubStore["appendMessage"]>[1]): Promise<ChatMessage> {
+		const message = await this.store.appendMessage(key, input);
+		this.broadcastToViewers(key, () => ({ type: "message", agentKey: key, message }));
+		this.scheduleAgents();
+		return message;
+	}
+
+	// ── heartbeat ──────────────────────────────────────────────────────────────
+
+	private pingAll(): void {
+		for (const browser of this.browsers) {
+			if (!browser.alive) browser.ws.terminate();
+			else {
+				browser.alive = false;
+				browser.ws.ping();
+			}
+		}
+		for (const agent of this.live.values()) {
+			if (!agent.alive) agent.ws.terminate();
+			else {
+				agent.alive = false;
+				agent.ws.ping();
+			}
+		}
+	}
+
+	// ── bridge connections ─────────────────────────────────────────────────────
+
+	private onBridgeConnection(ws: WebSocket): void {
+		let key: string | undefined;
+		ws.on("message", (data) => {
+			let message: BridgeToHub;
+			try {
+				message = JSON.parse(data.toString()) as BridgeToHub;
+			} catch {
+				return;
+			}
+			void this.onBridgeMessage(ws, key, message)
+				.then((newKey) => {
+					key = newKey ?? key;
+				})
+				.catch((error) => console.error("[pi-web-ui] bridge message failed:", error));
+		});
+		ws.on("pong", () => {
+			const agent = key ? this.live.get(key) : undefined;
+			if (agent && agent.ws === ws) agent.alive = true;
+		});
+		ws.on("close", () => {
+			if (!key) return;
+			const agent = this.live.get(key);
+			if (agent && agent.ws === ws) {
+				this.live.delete(key);
+				this.scheduleAgents();
+			}
+		});
+		ws.on("error", () => undefined);
+	}
+
+	private async onBridgeMessage(ws: WebSocket, key: string | undefined, message: BridgeToHub): Promise<string | undefined> {
+		if (!isRecord(message) || typeof message.type !== "string") return undefined;
+		if (message.type === "hello") {
+			if (!isValidAgentKey(message.sessionId) || typeof message.cwd !== "string") {
+				this.send(ws, { type: "error", message: "invalid hello" });
+				ws.close();
+				return undefined;
+			}
+			const previous = this.live.get(message.sessionId);
+			if (previous && previous.ws !== ws) previous.ws.close(4001, "replaced");
+			const now = new Date().toISOString();
+			const status = isRecord(message.status) ? (message.status as AgentStatus) : {};
+			this.live.set(message.sessionId, {
+				ws,
+				status,
+				cwd: message.cwd,
+				pid: typeof message.pid === "number" ? message.pid : 0,
+				connectedAt: now,
+				...(status.busy ? {} : { idleSince: now }),
+				alive: true,
+			});
+			const reg = this.registry.get(message.sessionId);
+			this.store.rememberAgent(message.sessionId, {
+				name: reg?.name ?? basename(message.cwd),
+				cwd: message.cwd,
+				...(reg ? { registryId: reg.registryId, teams: reg.teams } : {}),
+			});
+			this.send(ws, { type: "welcome", protocol: PROTOCOL_VERSION });
+			this.scheduleAgents();
+			return message.sessionId;
+		}
+		if (!key) return undefined;
+		const agent = this.live.get(key);
+		if (!agent || agent.ws !== ws) return undefined;
+
+		switch (message.type) {
+			case "status": {
+				if (!isRecord(message.status)) return undefined;
+				const wasBusy = Boolean(agent.status.busy);
+				agent.status = { ...agent.status, ...(message.status as AgentStatus) };
+				const busy = Boolean(agent.status.busy);
+				if (wasBusy && !busy) agent.idleSince = new Date().toISOString();
+				else if (!wasBusy && busy) delete agent.idleSince;
+				if (!busy) agent.status.activity = null;
+				this.scheduleAgents();
+				return undefined;
+			}
+			case "message": {
+				if (typeof message.text !== "string" || !message.text.trim()) return undefined;
+				if (message.role !== "user" && message.role !== "assistant" && message.role !== "note") return undefined;
+				const text = message.text.slice(0, 200_000);
+				const author = message.role === "user" ? this.sanitizeAuthor(message.author) : undefined;
+				const stored = await this.appendAndBroadcast(key, { role: message.role, text, ...(author ? { author } : {}) });
+				if (message.role === "assistant") {
+					const tag = parseTags(text);
+					if (tag) {
+						this.store.addMark({
+							agentKey: key,
+							messageId: stored.id,
+							kind: tag.kind,
+							title: tag.title,
+							preview: previewOf(text),
+							by: "agent",
+						});
+						this.broadcastMarks(key);
+					}
+				}
+				return undefined;
+			}
+			case "tool": {
+				if (typeof message.label !== "string" || !message.label.trim()) return undefined;
+				await this.appendAndBroadcast(key, { role: "tool", text: message.label.slice(0, 300) });
+				return undefined;
+			}
+			case "image": {
+				if (typeof message.dataBase64 !== "string") return undefined;
+				const bytes = Buffer.from(message.dataBase64, "base64");
+				const mediaType = sniffImage(bytes);
+				if (!mediaType || bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) {
+					this.send(ws, { type: "error", message: "image rejected: not a supported image or too large" });
+					return undefined;
+				}
+				const filename = typeof message.filename === "string" ? basename(message.filename).slice(0, 120) : undefined;
+				const image = await this.store.saveImage(bytes, mediaType, filename);
+				await this.appendAndBroadcast(key, {
+					role: "image",
+					text: typeof message.caption === "string" ? message.caption.slice(0, 2000) : "",
+					image,
+				});
+				return undefined;
+			}
+			default:
+				return undefined;
+		}
+	}
+
+	private sanitizeAuthor(author: unknown): MessageAuthor | undefined {
+		if (!isRecord(author) || typeof author.id !== "string" || typeof author.name !== "string") return undefined;
+		const origin = author.origin === "discord" || author.origin === "terminal" || author.origin === "web" ? author.origin : "other";
+		return { id: author.id.slice(0, 64), name: author.name.slice(0, 64), origin };
+	}
+
+	// ── browser connections ────────────────────────────────────────────────────
+
+	private onBrowserConnection(ws: WebSocket, user: UserInfo): void {
+		const browser: BrowserConn = { ws, user, alive: true };
+		this.browsers.add(browser);
+		this.send(ws, { type: "hello", user, protocol: PROTOCOL_VERSION });
+		void this.agentsMessage(user.id).then((message) => this.send(ws, message));
+		ws.on("pong", () => {
+			browser.alive = true;
+		});
+		ws.on("message", (data) => {
+			let message: unknown;
+			try {
+				message = JSON.parse(data.toString());
+			} catch {
+				return;
+			}
+			this.onBrowserMessage(browser, message).catch((error) => {
+				console.error("[pi-web-ui] browser message failed:", error);
+				this.send(ws, { type: "error", message: "Request failed" });
+			});
+		});
+		ws.on("close", () => this.browsers.delete(browser));
+		ws.on("error", () => undefined);
+	}
+
+	private async onBrowserMessage(browser: BrowserConn, raw: unknown): Promise<void> {
+		if (!isRecord(raw) || typeof raw.type !== "string") return;
+		const message = raw as unknown as BrowserToHub;
+		const user = browser.user;
+		const fail = (text: string): void => this.send(browser.ws, { type: "error", message: text });
+		const keyOf = (value: unknown): string | undefined => (isValidAgentKey(value) ? value : undefined);
+
+		switch (message.type) {
+			case "open": {
+				const key = keyOf(message.agentKey);
+				if (!key) return fail("Unknown agent");
+				browser.openKey = key;
+				const { messages, hasMore } = await this.store.tail(key, HISTORY_PAGE);
+				this.send(browser.ws, { type: "history", agentKey: key, messages, marks: this.store.marksFor(key, user.id), hasMore });
+				return;
+			}
+			case "older": {
+				const key = keyOf(message.agentKey);
+				if (!key || typeof message.beforeSeq !== "number") return;
+				const { messages, hasMore } = await this.store.older(key, message.beforeSeq, OLDER_PAGE);
+				this.send(browser.ws, { type: "history", agentKey: key, messages, marks: this.store.marksFor(key, user.id), hasMore, older: true });
+				return;
+			}
+			case "send": {
+				const key = keyOf(message.agentKey);
+				const text = typeof message.text === "string" ? message.text.trim() : "";
+				if (!key || !text) return;
+				if (text.length > MAX_TEXT_CHARS) return fail(`Message too long (max ${MAX_TEXT_CHARS} characters)`);
+				const live = this.live.get(key);
+				if (!live) return fail("This agent is not connected to the web UI");
+
+				let replyTo: ChatMessage["replyTo"];
+				if (typeof message.replyToMessageId === "string") {
+					const target = await this.store.getMessage(key, message.replyToMessageId);
+					if (target) {
+						const mark = this.store.marksFor(key, user.id).find((m) => m.messageId === target.id && m.state === "set" && m.kind !== "bookmark");
+						replyTo = { messageId: target.id, title: mark?.title ?? (previewOf(target.text).slice(0, 80) || "message") };
+						if (!message.keepMark) {
+							let cleared = false;
+							for (const mark of this.store.marksFor(key, user.id)) {
+								if (mark.messageId === target.id && mark.kind === "flag" && mark.state === "set") {
+									cleared = Boolean(this.store.clearMark(mark.id, user.id)) || cleared;
+								}
+							}
+							if (cleared) this.broadcastMarks(key);
+						}
+					}
+				}
+				const author: MessageAuthor = { id: user.id, name: user.displayName, origin: "web" };
+				const stored = await this.appendAndBroadcast(key, { role: "user", text, author, ...(replyTo ? { replyTo } : {}) });
+				this.send(live.ws, {
+					type: "prompt",
+					messageId: stored.id,
+					author,
+					text,
+					...(replyTo ? { replyTo: { title: replyTo.title } } : {}),
+				});
+				return;
+			}
+			case "mark": {
+				const key = keyOf(message.agentKey);
+				if (!key || typeof message.messageId !== "string") return;
+				if (message.kind !== "bookmark" && message.kind !== "highlight") return;
+				if (message.on) {
+					const target = await this.store.getMessage(key, message.messageId);
+					if (!target) return fail("Message not found");
+					const preview = previewOf(target.text);
+					this.store.addMark({
+						agentKey: key,
+						messageId: target.id,
+						kind: message.kind,
+						title: message.kind === "bookmark" ? preview.slice(0, 80) || "Bookmark" : preview.slice(0, 80) || "Highlight",
+						preview,
+						by: user.id,
+						...(message.kind === "bookmark" ? { owner: user.id } : {}),
+					});
+				} else {
+					this.store.clearMarksOnMessage(key, message.messageId, message.kind, user.id);
+				}
+				this.broadcastMarks(key);
+				return;
+			}
+			case "clearMark": {
+				if (typeof message.markId !== "string") return;
+				const mark = this.store.clearMark(message.markId, user.id);
+				if (mark) this.broadcastMarks(mark.agentKey);
+				return;
+			}
+			case "pin": {
+				const key = keyOf(message.agentKey);
+				if (!key) return;
+				this.store.setPinned(user.id, key, Boolean(message.on));
+				this.send(browser.ws, await this.agentsMessage(user.id));
+				return;
+			}
+			case "alias": {
+				const key = keyOf(message.agentKey);
+				if (!key || typeof message.alias !== "string") return;
+				this.store.setAlias(key, message.alias);
+				this.scheduleAgents();
+				return;
+			}
+			case "read": {
+				const key = keyOf(message.agentKey);
+				if (!key || typeof message.upToSeq !== "number") return;
+				this.store.setLastRead(user.id, key, message.upToSeq);
+				this.send(browser.ws, await this.agentsMessage(user.id));
+				return;
+			}
+			default:
+				return;
+		}
+	}
+}

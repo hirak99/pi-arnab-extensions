@@ -1,0 +1,90 @@
+// Agent list: search, team/status filters, pinned section, rows.
+import { store, send, selectAgent } from "./store.js";
+import { esc, dur } from "./render.js";
+
+const label = (a) => a.alias || a.name;
+const $ = (id) => document.getElementById(id);
+
+function visible(a) {
+	const { team, needs, unread, q } = store.filters;
+	if (team === "Unassigned" ? a.teams.length > 0 : team !== "All" && !a.teams.includes(team)) return false;
+	if (needs && !(a.flags > 0)) return false;
+	if (unread && !(a.unread > 0)) return false;
+	const needle = q.trim().toLowerCase();
+	return !needle || `${a.alias ?? ""} ${a.name}`.toLowerCase().includes(needle);
+}
+
+function secondLine(a) {
+	if (a.flags > 0) return { cls: "flag", text: `⚑ ${a.flagTitle || "Needs review"}` };
+	if (a.state === "offline") return { text: "offline" };
+	if (a.state === "busy") return { text: a.activity || "working…" };
+	if (a.unread > 0) return { text: `${a.unread} new${a.lastMessageAt ? ` · ${dur(a.lastMessageAt)} ago` : ""}` };
+	return { text: a.idleSince ? `idle ${dur(a.idleSince)}` : "idle" };
+}
+
+function row(a) {
+	const line = secondLine(a);
+	const unread = a.unread > 0 && !(a.flags > 0);
+	const chips = [
+		a.flags > 0 ? `<span class="chip flag">⚑ ${a.flags}</span>` : "",
+		a.highlights > 0 ? `<span class="chip star">★ ${a.highlights}</span>` : "",
+		a.jobs > 0 ? `<span class="chip">🧵 ${a.jobs}</span>` : "",
+		a.watches > 0 ? `<span class="chip">👀 ${a.watches}</span>` : "",
+	].join("");
+	const cls = ["agent", a.key === store.selected ? "sel" : "", a.flags > 0 ? "flagged" : "", a.pinned ? "pinned" : ""].join(" ");
+	return `<div class="${cls}" data-key="${esc(a.key)}">
+		<span class="pin" title="${a.pinned ? "Unpin" : "Pin to top"}">📌</span><div class="dot ${esc(a.state)}" title="${esc(a.state)}"></div>
+		<div><div class="alias${unread ? " unread" : ""}">${esc(label(a))}${unread ? '<span class="udot"></span>' : ""}</div>
+		<div class="orig">${esc(a.name)}</div><div class="line2 ${line.cls ?? ""}">${esc(line.text)}</div></div>
+		<div class="chips">${chips}</div></div>`;
+}
+
+export function renderSidebar() {
+	const sort = (x, y) => label(x).toLowerCase().localeCompare(label(y).toLowerCase());
+	const list = store.agents.filter(visible).sort(sort);
+	const pinned = list.filter((a) => a.pinned);
+	const rest = list.filter((a) => !a.pinned);
+	let html = "";
+	if (pinned.length) html += `<div class="section">Pinned</div>${pinned.map(row).join("")}`;
+	if (rest.length) html += (pinned.length ? '<div class="section">Agents</div>' : "") + rest.map(row).join("");
+	$("agentlist").innerHTML = html || '<div class="empty">No agents match these filters.</div>';
+	$("count").textContent = `${list.length} of ${store.agents.length} agents`;
+
+	const teams = ["All", ...store.teams, "Unassigned"];
+	$("teamchips").innerHTML = teams
+		.map((t) => `<span class="fchip tchip${store.filters.team === t ? " on" : ""}" data-team="${esc(t)}">${esc(t)}</span>`)
+		.join("");
+	const needs = store.agents.filter((a) => a.flags > 0).length;
+	const unread = store.agents.filter((a) => a.unread > 0).length;
+	$("statuschips").innerHTML =
+		`<span class="fchip${store.filters.needs ? " on" : ""}" data-f="needs">⚑ Needs you · ${needs}</span>` +
+		`<span class="fchip tchip${store.filters.unread ? " on" : ""}" data-f="unread">● Unread · ${unread}</span>`;
+}
+
+export function initSidebar() {
+	$("q").addEventListener("input", (e) => {
+		store.filters.q = e.target.value;
+		renderSidebar();
+	});
+	$("sidebar").addEventListener("click", (e) => {
+		const team = e.target.closest("[data-team]");
+		if (team) {
+			store.filters.team = team.dataset.team;
+			return renderSidebar();
+		}
+		const flag = e.target.closest("[data-f]");
+		if (flag) {
+			store.filters[flag.dataset.f] = !store.filters[flag.dataset.f];
+			return renderSidebar();
+		}
+		const row = e.target.closest(".agent");
+		if (!row) return;
+		const key = row.dataset.key;
+		if (e.target.closest(".pin")) {
+			const agent = store.agents.find((a) => a.key === key);
+			if (agent) send({ type: "pin", agentKey: key, on: !agent.pinned });
+			return;
+		}
+		selectAgent(key);
+	});
+}

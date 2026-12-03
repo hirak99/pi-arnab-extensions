@@ -1,0 +1,384 @@
+import assert from "node:assert/strict";
+import { readFile, stat, writeFile } from "node:fs/promises";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+
+import { WebSocket } from "ws";
+
+import { hashPassword } from "../src/auth.ts";
+import { DEFAULT_CONFIG, webUiPaths } from "../src/config.ts";
+import { Hub } from "../src/hub/hub.ts";
+import type { BridgeToHub, ChatMessage, HubToBridge, HubToBrowser, Mark } from "../src/protocol.ts";
+import { KEY, KEY2, PNG, agentOf, agentsMsg, fixture, login, openBridge, openBrowser } from "./helpers.ts";
+import type { Fixture } from "./helpers.ts";
+
+test("login sets a hardened cookie, throttles brute force, and logout revokes the session", async () => {
+	const fx = await fixture();
+	try {
+		const bad = await login(fx, "arnab", "wrong-password");
+		assert.equal(bad.status, 401);
+		assert.equal((await login(fx, "nobody", "x")).status, 401);
+		const good = await login(fx);
+		assert.equal(good.status, 200);
+		assert.equal(good.body.user.displayName, "Arnab");
+		const raw = await fetch(`${fx.base}/api/login`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ user: "johnny", password: "johnny-password" }),
+		});
+		const cookie = raw.headers.get("set-cookie") ?? "";
+		assert.match(cookie, /HttpOnly/);
+		assert.match(cookie, /SameSite=Strict/);
+		assert.doesNotMatch(cookie, /Secure/);
+
+		const me = await fetch(`${fx.base}/api/me`, { headers: { Cookie: good.cookie ?? "" } });
+		assert.equal(me.status, 200);
+		assert.equal((await fetch(`${fx.base}/api/me`)).status, 401);
+
+		await fetch(`${fx.base}/api/logout`, { method: "POST", headers: { Cookie: good.cookie ?? "" } });
+		assert.equal((await fetch(`${fx.base}/api/me`, { headers: { Cookie: good.cookie ?? "" } })).status, 401);
+
+		for (let i = 0; i < 5; i++) await login(fx, "johnny", "nope-nope-nope");
+		const locked = await login(fx, "johnny", "johnny-password");
+		assert.equal(locked.status, 429);
+		assert.ok(locked.body.retryAfter >= 1);
+
+		const wrongType = await fetch(`${fx.base}/api/login`, { method: "POST", headers: { "Content-Type": "text/plain" }, body: "x" });
+		assert.equal(wrongType.status, 415);
+		const crossOrigin = await fetch(`${fx.base}/api/login`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
+			body: JSON.stringify({ user: "arnab", password: "arnab-password" }),
+		});
+		assert.equal(crossOrigin.status, 403);
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("secure mode marks the session cookie Secure", async () => {
+	const fx = await fixture();
+	await fx.cleanup();
+	// Build a second fixture with secure: true by editing config through a fresh hub instance.
+	const dir = await mkdtemp(join(tmpdir(), "pwu-secure-"));
+	const paths = webUiPaths(dir);
+	const hub = new Hub({
+		config: {
+			...DEFAULT_CONFIG,
+			server: { host: "127.0.0.1", port: 0, secure: true },
+			users: { arnab: { displayName: "Arnab", passwordHash: await hashPassword("arnab-password") } },
+		},
+		paths,
+		webRoot: dir,
+		vendor: {},
+	});
+	await hub.start();
+	try {
+		const response = await fetch(`http://127.0.0.1:${hub.port}/api/login`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ user: "arnab", password: "arnab-password" }),
+		});
+		assert.match(response.headers.get("set-cookie") ?? "", /; Secure/);
+	} finally {
+		await hub.stop();
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("static files carry security headers and cannot escape the web root", async () => {
+	const fx = await fixture();
+	try {
+		const index = await fetch(`${fx.base}/`);
+		assert.equal(index.status, 200);
+		assert.match(index.headers.get("content-security-policy") ?? "", /default-src 'self'/);
+		assert.equal(index.headers.get("x-content-type-options"), "nosniff");
+		assert.equal((await fetch(`${fx.base}/app.js`)).headers.get("content-type"), "text/javascript; charset=utf-8");
+		assert.equal((await fetch(`${fx.base}/vendor/marked.js`)).status, 200);
+		assert.equal((await fetch(`${fx.base}/vendor/fonts/x.woff2`)).status, 404);
+		assert.equal((await fetch(`${fx.base}/nope.js`)).status, 404);
+
+		// Raw requests avoid client-side path normalization.
+		for (const target of ["/../secret.txt", "/..%2fsecret.txt", "/%2e%2e/secret.txt", "/vendor/fonts/..%2f..%2fsecret.txt"]) {
+			const status = await new Promise<number>((resolveStatus, rejectStatus) => {
+				const req = request({ host: "127.0.0.1", port: fx.port, path: target, method: "GET" }, (res) => {
+					res.resume();
+					resolveStatus(res.statusCode ?? 0);
+				});
+				req.on("error", rejectStatus);
+				req.end();
+			});
+			assert.notEqual(status, 200, target);
+		}
+		assert.equal((await fetch(`${fx.base}/`, { method: "DELETE" })).status, 405);
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("the browser socket requires a session and a same-origin Origin header", async () => {
+	const fx = await fixture();
+	try {
+		const { cookie } = await login(fx);
+		await assert.rejects(openBrowser(fx, ""), /status 403/);
+		const ws = new WebSocket(`ws://127.0.0.1:${fx.port}/ws`, { headers: { Cookie: cookie ?? "", Origin: "https://evil.example" } });
+		await new Promise<void>((resolveCheck) => {
+			ws.once("unexpected-response", (_req, res) => {
+				assert.equal(res.statusCode, 403);
+				resolveCheck();
+			});
+			ws.once("error", () => resolveCheck());
+		});
+		const browser = await openBrowser(fx, cookie ?? "");
+		const hello = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "hello" }> => m.type === "hello");
+		assert.equal(hello.user.id, "arnab");
+		browser.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("the bridge socket is private and a second hub refuses to take it over", async () => {
+	const fx = await fixture();
+	try {
+		assert.equal((await stat(fx.hub.socketPath)).mode & 0o777, 0o600);
+		const second = new Hub({ config: DEFAULT_CONFIG, paths: webUiPaths(fx.dir), webRoot: fx.dir, vendor: {} });
+		await assert.rejects(second.start(), /already listening/);
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("agents combine the registry with live bridge status, and chat reaches the agent with attribution", async () => {
+	const fx = await fixture();
+	try {
+		const { cookie } = await login(fx);
+		const browser = await openBrowser(fx, cookie ?? "");
+		const initial = await browser.waitFor(agentsMsg);
+		assert.equal(agentOf(initial)?.state, "offline");
+		assert.equal(agentOf(initial)?.name, "ML Engineer 1");
+		assert.deepEqual(initial.teams, ["ml", "ops"]);
+
+		const bridge = await openBridge(fx, KEY, { busy: true, activity: "bash", model: "sonnet", jobs: 1 });
+		const live = await browser.next((m) => agentsMsg(m) && agentOf(m)?.connected === true);
+		const summary = agentOf(live as Extract<HubToBrowser, { type: "agents" }>);
+		assert.equal(summary?.state, "busy");
+		assert.equal(summary?.activity, "bash");
+		assert.equal(summary?.jobs, 1);
+
+		bridge.send({ type: "status", status: { busy: false } } satisfies BridgeToHub);
+		const idle = await browser.next((m) => agentsMsg(m) && agentOf(m)?.state === "idle");
+		assert.ok(agentOf(idle as Extract<HubToBrowser, { type: "agents" }>)?.idleSince);
+
+		browser.send({ type: "open", agentKey: KEY });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
+		browser.send({ type: "send", agentKey: KEY, text: "hello agent" });
+		const prompt = await bridge.waitFor((m): m is Extract<HubToBridge, { type: "prompt" }> => m.type === "prompt");
+		assert.equal(prompt.text, "hello agent");
+		assert.deepEqual(prompt.author, { id: "arnab", name: "Arnab", origin: "web" });
+		const echoed = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "user");
+		assert.equal(echoed.message.author?.name, "Arnab");
+
+		// Not connected: refused, nothing stored.
+		browser.send({ type: "send", agentKey: KEY2, text: "anyone?" });
+		const refused = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "error" }> => m.type === "error");
+		assert.match(refused.message, /not connected/);
+		browser.send({ type: "send", agentKey: "../../etc/passwd", text: "x" });
+		bridge.close();
+		browser.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("tags create flags and highlights; replying clears a flag; bookmarks stay private", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const johnny = await openBrowser(fx, (await login(fx, "johnny")).cookie ?? "");
+		const bridge = await openBridge(fx);
+		for (const browser of [arnab, johnny]) {
+			browser.send({ type: "open", agentKey: KEY });
+			await browser.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
+		}
+
+		// A code fence mentioning the tag must not flag.
+		bridge.send({ type: "message", role: "assistant", text: "Example:\n```\n[Review Needed] not real\n```" } satisfies BridgeToHub);
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.text.startsWith("Example"));
+
+		bridge.send({ type: "message", role: "assistant", text: "[Review Needed] Decision on Vast AI spend\nSpend is $412." } satisfies BridgeToHub);
+		const flagged = await arnab.waitFor(
+			(m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((mark) => mark.kind === "flag"),
+		);
+		const flag = flagged.marks.find((mark) => mark.kind === "flag") as Mark;
+		assert.equal(flag.title, "Decision on Vast AI spend");
+		assert.equal(flag.state, "set");
+		assert.equal(flagged.marks.length, 1);
+
+		const summary = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.flags === 1);
+		assert.equal(agentOf(summary)?.flagTitle, "Decision on Vast AI spend");
+
+		bridge.send({ type: "message", role: "assistant", text: "[Highlight] Accuracy table\n| a | b |" } satisfies BridgeToHub);
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((mark) => mark.kind === "highlight"));
+
+		// Arnab bookmarks the flagged message; Johnny must not see it.
+		arnab.send({ type: "mark", agentKey: KEY, messageId: flag.messageId, kind: "bookmark", on: true });
+		const withBookmark = await arnab.next((m) => m.type === "marks" && m.marks.some((mark) => mark.kind === "bookmark"));
+		assert.equal((withBookmark as Extract<HubToBrowser, { type: "marks" }>).marks.filter((mark) => mark.kind === "bookmark").length, 1);
+		const johnnyView = await johnny.next((m) => m.type === "marks");
+		assert.equal((johnnyView as Extract<HubToBrowser, { type: "marks" }>).marks.some((mark) => mark.kind === "bookmark"), false);
+
+		// Replying to the flagged message clears the flag and tells the agent which item it answers.
+		arnab.send({ type: "send", agentKey: KEY, text: "Approved up to $300", replyToMessageId: flag.messageId });
+		const prompt = await bridge.waitFor((m): m is Extract<HubToBridge, { type: "prompt" }> => m.type === "prompt");
+		assert.deepEqual(prompt.replyTo, { title: "Decision on Vast AI spend" });
+		const cleared = await arnab.waitFor(
+			(m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((mark) => mark.kind === "flag" && mark.state === "cleared"),
+		);
+		assert.equal(cleared.marks.find((mark) => mark.kind === "flag")?.clearedBy, "arnab");
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.flags === 0);
+
+		// keepMark leaves a flag set.
+		bridge.send({ type: "message", role: "assistant", text: "[Review Needed] Second question" } satisfies BridgeToHub);
+		const second = await arnab.waitFor(
+			(m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((mark) => mark.title === "Second question"),
+		);
+		const secondMark = second.marks.find((mark) => mark.title === "Second question") as Mark;
+		arnab.send({ type: "send", agentKey: KEY, text: "Still thinking", replyToMessageId: secondMark.messageId, keepMark: true });
+		await bridge.next((m) => m.type === "prompt" && m.text === "Still thinking");
+		assert.equal(fx.hub.store.marksFor(KEY, "arnab").find((mark) => mark.id === secondMark.id)?.state, "set");
+
+		// Reviewed button.
+		arnab.send({ type: "clearMark", markId: secondMark.id });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.flags === 0 && agentOf(m)?.highlights === 1);
+		bridge.close();
+		arnab.close();
+		johnny.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("unread counts follow each user's read cursor; pins and aliases persist across a restart", async () => {
+	let fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const bridge = await openBridge(fx);
+		for (let i = 1; i <= 3; i++) bridge.send({ type: "message", role: "assistant", text: `reply ${i}` } satisfies BridgeToHub);
+		const unread = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.unread === 3);
+		assert.equal(agentOf(unread)?.unread, 3);
+
+		arnab.send({ type: "open", agentKey: KEY });
+		const history = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
+		assert.equal(history.messages.length, 3);
+		arnab.send({ type: "read", agentKey: KEY, upToSeq: history.messages[1]?.seq ?? 0 });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.unread === 1);
+
+		arnab.send({ type: "pin", agentKey: KEY, on: true });
+		arnab.send({ type: "alias", agentKey: KEY, alias: "Beacon" });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.pinned === true && agentOf(m)?.alias === "Beacon");
+		const state = fx.hub.store;
+		await state.flush();
+		bridge.close();
+		arnab.close();
+
+		fx = await fx.restart();
+		const again = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const restored = await again.waitFor(agentsMsg);
+		const summary = agentOf(restored);
+		assert.equal(summary?.pinned, true);
+		assert.equal(summary?.alias, "Beacon");
+		assert.equal(summary?.unread, 1);
+		assert.equal(summary?.name, "ML Engineer 1", "the original name always remains");
+		again.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("history paginates, is trimmed to the configured maximum, and survives torn lines", async () => {
+	let fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		arnab.send({ type: "open", agentKey: KEY });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
+		const bridge = await openBridge(fx);
+		for (let i = 1; i <= 80; i++) bridge.send({ type: "message", role: "assistant", text: `m${i}` } satisfies BridgeToHub);
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.text === "m80");
+
+		// maxMessagesPerAgent is 50; the file is rewritten once it passes 1.25x.
+		const tail = await fx.hub.store.tail(KEY, 200);
+		assert.ok(tail.messages.length <= 63 && tail.messages.length >= 50, `kept ${tail.messages.length}`);
+		const first = tail.messages[0] as ChatMessage;
+		const older = await fx.hub.store.older(KEY, first.seq + 20, 5);
+		assert.equal(older.messages.length, 5);
+		assert.ok(older.hasMore);
+		bridge.close();
+		arnab.close();
+
+		const file = join(fx.dir, "state", "history", `${KEY}.jsonl`);
+		fx = await fx.restart();
+		await writeFile(file, `${await readFile(file, "utf8")}{"id":"torn`);
+		await fx.hub.stop();
+		fx = await fixture(fx.dir, fx.registry);
+		const reloaded = await fx.hub.store.tail(KEY, 200);
+		assert.equal(reloaded.messages.length, tail.messages.length);
+		assert.equal(reloaded.messages.at(-1)?.text, "m80");
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("images are accepted only when their bytes are a real image, and are served only to signed-in users", async () => {
+	const fx = await fixture();
+	try {
+		const { cookie } = await login(fx);
+		const browser = await openBrowser(fx, cookie ?? "");
+		const bridge = await openBridge(fx);
+		browser.send({ type: "open", agentKey: KEY });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
+
+		bridge.send({ type: "image", mediaType: "image/png", filename: "../evil.png", dataBase64: Buffer.from("<svg onload=alert(1)>").toString("base64") } satisfies BridgeToHub);
+		const rejected = await bridge.waitFor((m): m is Extract<HubToBridge, { type: "error" }> => m.type === "error");
+		assert.match(rejected.message, /image rejected/);
+
+		bridge.send({ type: "image", mediaType: "text/html", filename: "../chart.png", caption: "accuracy", dataBase64: PNG.toString("base64") } satisfies BridgeToHub);
+		const message = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "image");
+		assert.equal(message.message.image?.mediaType, "image/png", "type comes from the bytes, not the caller");
+		assert.equal(message.message.image?.filename, "chart.png");
+		assert.equal(message.message.text, "accuracy");
+
+		const url = `${fx.base}/api/image/${message.message.image?.id}`;
+		assert.equal((await fetch(url)).status, 401);
+		const served = await fetch(url, { headers: { Cookie: cookie ?? "" } });
+		assert.equal(served.status, 200);
+		assert.equal(served.headers.get("content-type"), "image/png");
+		assert.match(served.headers.get("content-security-policy") ?? "", /sandbox/);
+		assert.deepEqual(Buffer.from(await served.arrayBuffer()), PNG);
+		assert.equal((await fetch(`${fx.base}/api/image/not-an-id`, { headers: { Cookie: cookie ?? "" } })).status, 404);
+		bridge.close();
+		browser.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("a reconnecting bridge replaces its stale connection, and disconnect marks the agent offline", async () => {
+	const fx = await fixture();
+	try {
+		const browser = await openBrowser(fx, (await login(fx)).cookie ?? "");
+		const first = await openBridge(fx);
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.connected === true);
+		const closed = new Promise<number>((resolveClose) => first.ws.once("close", (code) => resolveClose(code)));
+		const second = await openBridge(fx);
+		assert.equal(await closed, 4001);
+		second.close();
+		await browser.next((m) => agentsMsg(m) && agentOf(m)?.state === "offline");
+		browser.close();
+	} finally {
+		await fx.cleanup();
+	}
+});

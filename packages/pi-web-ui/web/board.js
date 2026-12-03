@@ -1,0 +1,75 @@
+// Board panel (flags, highlights, bookmarks) and the Chat/Board tab bar.
+import { store, send, nameOf, agentLabel, selectedAgent, emit } from "./store.js";
+import { esc, dur, fmtTime } from "./render.js";
+import { jumpTo, onFeedShown } from "./feed.js";
+
+const $ = (id) => document.getElementById(id);
+
+function marksFor(tab) {
+	const mine = (m) => m.kind !== "bookmark" || !m.owner || !store.user || m.owner === store.user.id;
+	const set = (kind) => store.marks.filter((m) => m.kind === kind && m.state === "set" && mine(m));
+	if (tab === "flags") return set("flag");
+	if (tab === "highlights") return set("highlight");
+	if (tab === "mine") return set("bookmark");
+	return store.marks.filter(mine);
+}
+
+export const boardCount = () => ["flags", "highlights", "mine"].reduce((n, t) => n + marksFor(t).length, 0);
+
+function card(m) {
+	const off = m.state === "cleared";
+	const cls = m.kind === "flag" ? "flag" : m.kind === "highlight" ? "star" : "mark";
+	const icon = m.kind === "flag" ? "⚑" : m.kind === "highlight" ? "★" : "🔖";
+	const msg = store.messages.find((x) => x.id === m.messageId);
+	const thumb = msg?.role === "image" && msg.image ? `<img class="thumb" src="/api/image/${encodeURIComponent(msg.image.id)}" alt="">` : "";
+	let when;
+	if (off) when = `reviewed by ${esc(nameOf(m.clearedBy))}${m.clearedAt ? ` · ${esc(fmtTime(m.clearedAt))}` : ""}`;
+	else if (m.kind === "flag") when = `open ${esc(dur(m.at))}`;
+	else when = `${m.by === "agent" ? esc(agentLabel(selectedAgent())) : esc(nameOf(m.by))} · ${esc(fmtTime(m.at))}`;
+	const button = off ? "" : m.kind === "flag"
+		? `<button class="btn" data-clear="${esc(m.id)}">✓ Reviewed</button>`
+		: `<button class="btn" data-clear="${esc(m.id)}">Remove</button>`;
+	return `<div class="card ${cls}${off ? " off" : ""}"><div class="ct">${icon} ${esc(m.title)}</div>` +
+		(m.preview ? `<div>${esc(m.preview)}</div>` : "") + thumb +
+		`<div class="meta"><span>${when}</span><a data-jump="${esc(m.messageId)}">Jump to message</a>${button}</div></div>`;
+}
+
+export function renderBoard() {
+	const agent = selectedAgent();
+	const tabs = [["flags", "Flags"], ["highlights", "★ Highlights"], ["mine", "🔖 Mine"], ["all", "All"]];
+	const tabHtml = tabs.map(([id, text]) => {
+		const n = id === "all" ? "" : ` · ${marksFor(id).length}`;
+		return `<span class="btab${store.boardTab === id ? " on" : ""}" data-tab="${id}">${text}${n}</span>`;
+	}).join("");
+	const list = marksFor(store.boardTab).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+	$("board").innerHTML = `<div class="bhead">Board${agent ? ` · ${esc(agentLabel(agent))}` : ""}</div><div class="btabs">${tabHtml}</div>` +
+		(list.length ? list.map(card).join("") : `<div class="empty">${agent ? "Nothing here yet." : "Select an agent."}</div>`);
+	renderTabs();
+}
+
+export function renderTabs() {
+	const board = document.body.classList.contains("show-board");
+	$("tabs").innerHTML = `<button class="tab${board ? "" : " on"}" data-view="chat">Chat</button><button class="tab${board ? " on" : ""}" data-view="board">Board · ${boardCount()}</button>`;
+}
+
+export function initBoard() {
+	$("board").addEventListener("click", (e) => {
+		const tab = e.target.closest("[data-tab]");
+		if (tab) {
+			store.boardTab = tab.dataset.tab;
+			return renderBoard();
+		}
+		const clear = e.target.closest("[data-clear]");
+		if (clear) return void send({ type: "clearMark", markId: clear.dataset.clear });
+		const jump = e.target.closest("[data-jump]");
+		if (jump) jumpTo(jump.dataset.jump);
+	});
+	$("tabs").addEventListener("click", (e) => {
+		const tab = e.target.closest("[data-view]");
+		if (!tab) return;
+		document.body.classList.toggle("show-board", tab.dataset.view === "board");
+		renderTabs();
+		if (tab.dataset.view === "chat") onFeedShown();
+		emit("view");
+	});
+}

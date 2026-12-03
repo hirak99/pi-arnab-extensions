@@ -1,0 +1,232 @@
+#!/usr/bin/env -S node --experimental-strip-types --disable-warning=ExperimentalWarning
+import { realpathSync } from "node:fs";
+import { access } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+
+import { hashPassword } from "./auth.ts";
+import { ConfigError, DEFAULT_CONFIG, isLoopbackHost, loadConfig, saveConfig, webUiDir, webUiPaths } from "./config.ts";
+import type { WebUiConfig } from "./config.ts";
+import { Hub } from "./hub/hub.ts";
+import { teamRegistrySource } from "./hub/registry.ts";
+
+const MIN_PASSWORD = 10;
+
+export interface CliIo {
+	out: (text: string) => void;
+	err: (text: string) => void;
+	/** Asks for a password without echoing it; returns the entered text. */
+	askPassword: (prompt: string) => Promise<string>;
+	/** Reads all of stdin (for --password-stdin). */
+	readStdin: () => Promise<string>;
+	env: NodeJS.ProcessEnv;
+}
+
+const USAGE = `pi-web-ui: password-protected web UI for Pi agents
+
+Usage:
+  pi-web-ui init [--user <id>] [--name <display name>]   create a starter config with a first user
+  pi-web-ui add-user <id> [--name <display name>]        add a user, or change a user's password
+  pi-web-ui serve                                         run the hub (foreground; use a service manager)
+
+Options for init and add-user:
+  --password-stdin    read the password from stdin instead of prompting
+
+Config:  ${"$"}PI_WEB_UI_DIR/config.json (default ~/.pi/agent/pi-web-ui/config.json), hand-edited, mode 0600.
+Per-project opt-in for a Pi session: {"autoStart": true} in .pi/web-ui.json, or /web start inside Pi.
+`;
+
+interface Parsed {
+	command: string;
+	positional: string[];
+	flags: Map<string, string | true>;
+}
+
+export function parseArgs(argv: string[]): Parsed {
+	const [command = "help", ...rest] = argv;
+	const positional: string[] = [];
+	const flags = new Map<string, string | true>();
+	for (let i = 0; i < rest.length; i++) {
+		const arg = rest[i] as string;
+		if (arg.startsWith("--")) {
+			const [key, inline] = arg.slice(2).split("=", 2) as [string, string | undefined];
+			if (inline !== undefined) flags.set(key, inline);
+			else if (key === "password-stdin") flags.set(key, true);
+			else {
+				const next = rest[i + 1];
+				if (next === undefined || next.startsWith("--")) throw new ConfigError(`--${key} needs a value`);
+				flags.set(key, next);
+				i++;
+			}
+		} else positional.push(arg);
+	}
+	return { command, positional, flags };
+}
+
+async function readPassword(parsed: Parsed, io: CliIo, who: string): Promise<string> {
+	if (parsed.flags.get("password-stdin")) {
+		const value = (await io.readStdin()).replace(/\r?\n$/, "");
+		if (value.length < MIN_PASSWORD) throw new ConfigError(`password must be at least ${MIN_PASSWORD} characters`);
+		return value;
+	}
+	const first = await io.askPassword(`Password for ${who}: `);
+	if (first.length < MIN_PASSWORD) throw new ConfigError(`password must be at least ${MIN_PASSWORD} characters`);
+	const second = await io.askPassword("Repeat password: ");
+	if (first !== second) throw new ConfigError("passwords do not match");
+	return first;
+}
+
+async function exists(path: string): Promise<boolean> {
+	try {
+		await access(path);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+const USER_ID = /^[A-Za-z0-9._-]{1,64}$/;
+
+export async function runCli(argv: string[], io: CliIo): Promise<number> {
+	let parsed: Parsed;
+	try {
+		parsed = parseArgs(argv);
+	} catch (error) {
+		io.err(`${error instanceof Error ? error.message : String(error)}\n`);
+		return 2;
+	}
+	const paths = webUiPaths(webUiDir(io.env));
+	try {
+		switch (parsed.command) {
+			case "init": {
+				if (await exists(paths.config)) throw new ConfigError(`${paths.config} already exists; edit it by hand or use: pi-web-ui add-user <id>`);
+				const id = String(parsed.flags.get("user") ?? "admin");
+				if (!USER_ID.test(id)) throw new ConfigError(`user id "${id}" must use letters, digits, ".", "_" or "-"`);
+				const name = String(parsed.flags.get("name") ?? id);
+				const password = await readPassword(parsed, io, id);
+				const config: WebUiConfig = {
+					...DEFAULT_CONFIG,
+					users: { [id]: { displayName: name, passwordHash: await hashPassword(password) } },
+				};
+				await saveConfig(paths.config, config);
+				io.out(`Wrote ${paths.config} (mode 0600) with user "${id}".\n`);
+				io.out(`Defaults: listen on ${config.server.host}:${config.server.port}. Edit "server" to change host/port; set "secure": true when serving over HTTPS.\n`);
+				io.out("Start the hub with: pi-web-ui serve\n");
+				return 0;
+			}
+			case "add-user": {
+				const id = parsed.positional[0];
+				if (!id || !USER_ID.test(id)) throw new ConfigError("usage: pi-web-ui add-user <id> [--name <display name>]");
+				const config = await loadConfig(paths.config);
+				const existing = config.users[id];
+				const name = String(parsed.flags.get("name") ?? existing?.displayName ?? id);
+				const password = await readPassword(parsed, io, id);
+				config.users[id] = { displayName: name, passwordHash: await hashPassword(password) };
+				await saveConfig(paths.config, config);
+				io.out(`${existing ? "Updated" : "Added"} user "${id}". A running hub picks this up after a restart.\n`);
+				return 0;
+			}
+			case "serve": {
+				const config = await loadConfig(paths.config);
+				if (Object.keys(config.users).length === 0) throw new ConfigError("no users configured; run: pi-web-ui add-user <id>");
+				if (!isLoopbackHost(config.server.host) && !config.server.secure) {
+					io.err(
+						`Warning: listening on ${config.server.host} with "secure": false. Passwords and session cookies would travel unencrypted; put an HTTPS front end in front and set "secure": true, or bind to 127.0.0.1.\n`,
+					);
+				}
+				const hub = new Hub({ config, paths, registry: teamRegistrySource() });
+				await hub.start();
+				io.out(`pi-web-ui listening on http://${config.server.host}:${hub.port}/ (agents connect via ${hub.socketPath})\n`);
+				await new Promise<void>((resolveStop) => {
+					const stop = (): void => resolveStop();
+					process.once("SIGINT", stop);
+					process.once("SIGTERM", stop);
+				});
+				io.out("Shutting down…\n");
+				await hub.stop();
+				return 0;
+			}
+			case "help":
+			case "--help":
+			case "-h":
+				io.out(USAGE);
+				return 0;
+			default:
+				io.err(`Unknown command "${parsed.command}".\n\n${USAGE}`);
+				return 2;
+		}
+	} catch (error) {
+		if (error instanceof ConfigError) {
+			io.err(`${error.message}\n`);
+			return 1;
+		}
+		throw error;
+	}
+}
+
+function askPasswordTty(prompt: string): Promise<string> {
+	return new Promise((resolveAsk, rejectAsk) => {
+		const stdin = process.stdin;
+		if (!stdin.isTTY) {
+			rejectAsk(new ConfigError("no terminal available; use --password-stdin"));
+			return;
+		}
+		process.stderr.write(prompt);
+		let value = "";
+		stdin.setRawMode(true);
+		stdin.resume();
+		stdin.setEncoding("utf8");
+		const onData = (chunk: string): void => {
+			for (const char of chunk) {
+				if (char === "\u0003") {
+					cleanup();
+					rejectAsk(new ConfigError("cancelled"));
+					return;
+				}
+				if (char === "\r" || char === "\n") {
+					cleanup();
+					process.stderr.write("\n");
+					resolveAsk(value);
+					return;
+				}
+				if (char === "\u007f" || char === "\b") value = value.slice(0, -1);
+				else value += char;
+			}
+		};
+		const cleanup = (): void => {
+			stdin.off("data", onData);
+			stdin.setRawMode(false);
+			stdin.pause();
+		};
+		stdin.on("data", onData);
+	});
+}
+
+async function readAllStdin(): Promise<string> {
+	const chunks: Buffer[] = [];
+	for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+	return Buffer.concat(chunks).toString("utf8");
+}
+
+function isMain(): boolean {
+	try {
+		return Boolean(process.argv[1]) && realpathSync(process.argv[1] as string) === realpathSync(fileURLToPath(import.meta.url));
+	} catch {
+		return false;
+	}
+}
+
+if (isMain()) {
+	runCli(process.argv.slice(2), {
+		out: (text) => void process.stdout.write(text),
+		err: (text) => void process.stderr.write(text),
+		askPassword: askPasswordTty,
+		readStdin: readAllStdin,
+		env: process.env,
+	}).then(
+		(code) => process.exit(code),
+		(error) => {
+			console.error(error);
+			process.exit(1);
+		},
+	);
+}

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pi Team</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/vendor/katex.css">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<div id="login" class="login" hidden>
+  <form id="loginform" class="logincard" autocomplete="on">
+    <div class="logo big">Pi <span>Team</span></div>
+    <input id="lu" name="username" placeholder="Username" autocomplete="username" required>
+    <input id="lp" name="password" type="password" placeholder="Password" autocomplete="current-password" required>
+    <button class="send" type="submit">Sign in</button>
+    <div id="loginerr" class="loginerr"></div>
+  </form>
+</div>
+
+<div class="app" id="app" hidden>
+  <header class="top">
+    <button class="burger" id="burger">☰ Agents</button>
+    <div class="logo">Pi <span>Team</span></div>
+    <div class="spacer"></div>
+    <div class="me" id="me">
+      <span class="name" id="myname"></span><span class="avatar" id="myavatar"></span>
+      <div class="usermenu" id="usermenu" hidden><button id="logout">Sign out</button></div>
+    </div>
+  </header>
+
+  <div class="backdrop" id="backdrop"></div>
+  <aside id="sidebar">
+    <div class="search"><input id="q" placeholder="Search agents…" autocomplete="off"></div>
+    <div class="filters" id="teamchips"></div>
+    <div class="filters" id="statuschips"></div>
+    <div id="agentlist"></div>
+    <div class="all-toggle" id="count"></div>
+  </aside>
+
+  <main id="chat">
+    <div class="chead" id="chead"></div>
+    <div class="status" id="status"></div>
+    <div class="tabs" id="tabs"></div>
+    <div class="feed" id="feed"></div>
+    <div class="composer" id="composer">
+      <div class="cmdmenu" id="cmdmenu" hidden></div>
+      <div class="qchip" id="qchip" hidden></div>
+      <div class="row">
+        <textarea id="input" rows="2" placeholder="Message the agent…"></textarea>
+        <button class="stop" id="stop" title="Interrupt (/stop)">■ Stop</button>
+        <button class="send" id="sendbtn">Send</button>
+      </div>
+    </div>
+    <div class="hint">
+      <kbd>Enter</kbd> sends, <kbd>Shift+Enter</kbd> newline. Type <kbd>/</kbd> for commands:
+      <kbd>/model</kbd> <kbd>/thinking</kbd> <kbd>/reload</kbd> <kbd>/stop</kbd> <kbd>/help</kbd>
+    </div>
+  </main>
+
+  <section class="board" id="board"></section>
+</div>
+
+<div class="banner" id="banner" hidden>Reconnecting…</div>
+<div class="toast" id="toast" hidden></div>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>
