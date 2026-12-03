@@ -229,15 +229,24 @@ export function startQuote(messageId) {
 }
 
 export function jumpTo(messageId) {
-	if (document.body.classList.contains("show-board")) {
+	// Coming from the board (narrow screens), the feed was hidden and is only now laid out. Showing
+	// it must not scroll to the bottom first: the scroll handler would then see "at the bottom",
+	// and the resize of the feed would keep it there, overriding the jump.
+	const fromBoard = document.body.classList.contains("show-board");
+	if (fromBoard) {
 		document.body.classList.remove("show-board");
-		onFeedShown();
 		emit("view");
 	}
 	const el = $("feed").querySelector(`.msg[data-mid="${CSS.escape(messageId)}"]`);
-	if (!el) return toast("That message is not loaded in the feed.");
+	if (!el) {
+		if (fromBoard) onFeedShown();
+		return toast("That message is not loaded in the feed.");
+	}
 	stick = false;
-	el.scrollIntoView({ block: "center", behavior: "smooth" });
+	// Instant when the feed has just appeared (a smooth scroll is cancelled by the layout change).
+	el.scrollIntoView({ block: "center", behavior: fromBoard ? "auto" : "smooth" });
+	lastTop = $("feed").scrollTop;
+	scheduleRead();
 	el.classList.remove("flash");
 	void el.offsetWidth;
 	el.classList.add("flash");
