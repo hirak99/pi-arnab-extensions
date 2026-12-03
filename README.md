@@ -14,6 +14,25 @@ Each package retains its own authorship, attribution, and license.
 | Background Jobs | `packages/pi-background-jobs` | Original project; Apache-2.0 |
 | Web UI | `packages/pi-web-ui` | Original project; Apache-2.0 (optional; inert until `pi-web-ui init` creates a config) |
 
+## Recommended companion plugins
+
+These are separate projects, not part of this repository and not loaded by it.
+They are listed because they cover work this repository deliberately leaves out.
+Both are MIT-licensed. Install them with Pi:
+
+```bash
+pi install npm:@tintinweb/pi-subagents
+pi install npm:@tintinweb/pi-tasks
+```
+
+| Plugin | Why use it alongside these extensions |
+| --- | --- |
+| [`@tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents) (strongly encouraged) | The extensions here build a persistent team: long-lived, named agents that message each other through a durable inbox, keep their state across `/reload`, and can be watched from Discord or the Web UI. They do not provide ephemeral subagents. That is what this plugin is for: short-lived helpers an agent starts for one piece of work (parallel research, a review, a bulk change) and then discards. The two fit together: a team member delegates to subagents while the team stays stable. The Web UI shows an agent's running subagents, what each is doing and its tokens so far, and shows an agent that is waiting on them as working. |
+| [`@tintinweb/pi-tasks`](https://github.com/tintinweb/pi-tasks) | A planning aid for each agent: structured tasks with dependencies and a live task list above the editor, so an agent can plan and track its own multi-step work. It is for an agent's own task list, not for talking to other agents; use Agentic Team for that. |
+
+Neither plugin is required. Every extension in this repository loads and works
+without them.
+
 ## Licensing
 
 Apache-2.0 is the default license for original monorepo content. A package's
