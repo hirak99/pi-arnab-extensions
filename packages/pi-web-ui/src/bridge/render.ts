@@ -28,8 +28,9 @@ interface ToolResultLike {
 }
 
 const TITLE_MAX = 90;
-const DETAIL_LINE_MAX = 140;
-const COLLAPSED_DETAIL_LINES = 4;
+/** Collapsed rows show this much of the card text, wrapped by the terminal and never cut mid-line; the rest is expandable. */
+const COLLAPSED_DETAIL_LINES = 12;
+const COLLAPSED_DETAIL_CHARS = 1500;
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
@@ -90,11 +91,19 @@ export function renderResultText(tool: WebTool, args: ToolArgs | undefined, resu
 	const done = style.fg("success", tool === "web_request_review" ? "✓ posted to the web UI; the answer will arrive as a [Re: …] message" : "✓ highlighted in the web UI");
 	const lines = text(args?.details).split(/\r?\n/).map((line) => line.trimEnd());
 	while (lines.length > 0 && !lines[lines.length - 1]) lines.pop();
-	const shown = options.expanded ? lines : lines.slice(0, COLLAPSED_DETAIL_LINES);
-	const body = shown.map((line) => style.fg("dim", `  ${options.expanded ? line : oneLine(line, DETAIL_LINE_MAX)}`));
-	if (!options.expanded && lines.length > shown.length) {
-		const more = `  … ${lines.length - shown.length} more line${lines.length - shown.length === 1 ? "" : "s"}${options.expandHint ? ` (${options.expandHint})` : ""}`;
-		body.push(style.fg("muted", more));
+	let shown = lines;
+	let hidden = 0;
+	if (!options.expanded) {
+		let used = 0;
+		shown = [];
+		for (const line of lines) {
+			if (shown.length >= COLLAPSED_DETAIL_LINES || (shown.length > 0 && used + line.length > COLLAPSED_DETAIL_CHARS)) break;
+			shown.push(line);
+			used += line.length;
+		}
+		hidden = lines.length - shown.length;
 	}
+	const body = shown.map((line) => style.fg("dim", `  ${line}`));
+	if (hidden > 0) body.push(style.fg("muted", `  … ${hidden} more line${hidden === 1 ? "" : "s"}${options.expandHint ? ` (${options.expandHint})` : ""}`));
 	return [`${done}${to ? ` ${style.fg("muted", to)}` : ""}`, ...body].join("\n");
 }

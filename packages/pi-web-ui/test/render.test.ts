@@ -21,23 +21,31 @@ test("a review or highlight call is one readable line with its title and address
 	assert.equal(renderCallText("web_request_review", { title: "T" }, tagged), "<toolTitle>*⚑ Review requested*</> <accent>T</>");
 });
 
-test("a review result shows the card text, collapsed to a few lines with an expand hint", () => {
-	const lines = Array.from({ length: 7 }, (_, i) => `line ${i + 1}`).join("\n");
-	const args = { title: "Q", details: lines, to: ["arnab"] };
+test("a review result shows the card text in full when short, and collapses only long text", () => {
 	const ok = { details: { ok: true } };
-	assert.equal(
-		renderResultText("web_request_review", args, ok, { ...options, expandHint: "ctrl+o to expand" }, plain),
-		["✓ posted to the web UI; the answer will arrive as a [Re: …] message @arnab", "  line 1", "  line 2", "  line 3", "  line 4", "  … 3 more lines (ctrl+o to expand)"].join("\n"),
-	);
+	const lines = Array.from({ length: 15 }, (_, i) => `line ${i + 1}`).join("\n");
+	const args = { title: "Q", details: lines, to: ["arnab"] };
+	const collapsed = renderResultText("web_request_review", args, ok, { ...options, expandHint: "ctrl+o to expand" }, plain).split("\n");
+	assert.equal(collapsed[0], "✓ posted to the web UI; the answer will arrive as a [Re: …] message @arnab");
+	assert.deepEqual(collapsed.slice(1), [...Array.from({ length: 12 }, (_, i) => `  line ${i + 1}`), "  … 3 more lines (ctrl+o to expand)"]);
 	const expanded = renderResultText("web_request_review", args, ok, { ...options, expanded: true }, plain).split("\n");
-	assert.equal(expanded.length, 1 + 7);
-	assert.equal(expanded.at(-1), "  line 7");
-	// No details: just the outcome. A highlight has its own wording.
+	assert.equal(expanded.length, 1 + 15);
+	assert.equal(expanded.at(-1), "  line 15");
+	// A highlight has its own wording, and no details means just the outcome.
 	assert.equal(renderResultText("web_highlight", { title: "t" }, ok, options, plain), "✓ highlighted in the web UI");
-	// Long lines are cut when collapsed, kept when expanded.
-	const wide = { title: "t", details: "w".repeat(300) };
-	assert.ok(renderResultText("web_highlight", wide, ok, options, plain).split("\n")[1]?.endsWith("…"));
-	assert.ok(!renderResultText("web_highlight", wide, ok, { ...options, expanded: true }, plain).includes("…"));
+
+	// A long line is never cut mid-sentence: the terminal wraps it.
+	const sentence = "`web_request_review`, `web_highlight`, `web_list_users` and `web_send_image` now show a one-line call (title and addressees) and a result with the first lines of the card text, expandable. Rejections show in the error colour. Not pushed yet.";
+	const short = renderResultText("web_highlight", { title: "t", details: sentence }, ok, options, plain);
+	assert.ok(short.includes(sentence), short);
+	assert.ok(!short.includes("…"));
+
+	// Very long text collapses by size, leaving at least the first line, and expands in full.
+	const huge = Array.from({ length: 5 }, (_, i) => `${i}${"w".repeat(600)}`).join("\n");
+	const cut = renderResultText("web_highlight", { title: "t", details: huge }, ok, { ...options, expandHint: "key" }, plain).split("\n");
+	assert.equal(cut.length, 1 + 2 + 1, "two 600-character paragraphs, then the expand line");
+	assert.equal(cut.at(-1), "  … 3 more lines (key)");
+	assert.ok(renderResultText("web_highlight", { title: "t", details: huge }, ok, { ...options, expanded: true }, plain).includes(`4${"w".repeat(600)}`));
 });
 
 test("failures and progress are visible, in the error colour", () => {
