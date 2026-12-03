@@ -67,6 +67,11 @@ sessions pick it up on their next `/reload`.
 }
 ```
 
+`maxMessagesPerAgent` is a budget in message equivalents: a chat message counts 1
+and a tool-call chip counts 0.1, so tool-heavy runs do not push the discussion
+out of the history. The oldest messages are dropped once the total passes 1.25
+times the budget.
+
 - `server.host`/`port`: where the browser UI listens. The default is loopback;
   reach it over an SSH forward, or put an HTTPS front end (Tailscale serve,
   Cloudflare, a reverse proxy) in front.

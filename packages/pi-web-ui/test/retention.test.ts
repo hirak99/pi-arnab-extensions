@@ -4,6 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import type { BridgeToHub, HubToBrowser } from "../src/protocol.ts";
+import { messageWeight } from "../src/hub/store.ts";
 import { KEY, KEY2, PNG, agentOf, agentsMsg, fixture, login, openBridge, openBrowser } from "./helpers.ts";
 
 const UNREG = "01a3aaaa-0000-7000-8000-000000000001";
@@ -130,6 +131,30 @@ test("images of messages trimmed out of the history are deleted from disk", asyn
 		assert.equal((await store.tail(KEY, 200)).messages.some((m) => m.image), false, "the image message was trimmed away");
 		assert.equal(await store.readImage(image.id), undefined);
 		assert.deepEqual(await readdir(join(fx.dir, "state", "images")), []);
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("tool-call chips use a tenth of the history budget, so chatty tool runs do not push out the discussion", async () => {
+	const fx = await fixture();
+	try {
+		const store = fx.hub.store;
+		// The budget is 50 messages (trimmed once it passes 62.5). Chat messages count 1, chips 0.1.
+		for (let i = 1; i <= 30; i++) await store.appendMessage(KEY, { role: "assistant", text: `chat ${i}` });
+		for (let i = 1; i <= 300; i++) await store.appendMessage(KEY, { role: "tool", text: `🔧 chip ${i}` });
+		let kept = (await store.tail(KEY, 1000)).messages;
+		assert.equal(kept.filter((m) => m.role === "assistant").length, 30, "weight 60 is under the 62.5 trim line, so the 300 chips evict nothing");
+		assert.equal(kept.filter((m) => m.role === "tool").length, 300);
+
+		// Real chat still trims: more chat passes the 1.25x line and the oldest go first.
+		for (let i = 31; i <= 70; i++) await store.appendMessage(KEY, { role: "assistant", text: `chat ${i}` });
+		kept = (await store.tail(KEY, 1000)).messages;
+		const weight = kept.reduce((sum, m) => sum + messageWeight(m), 0);
+		// Trimming has hysteresis: it runs past 62.5 and cuts back to the budget of 50.
+		assert.ok(weight <= 62.5 + 1e-9, `kept weight ${weight}`);
+		assert.equal(kept.at(-1)?.text, "chat 70");
+		assert.ok(!kept.some((m) => m.text === "chat 1"), "oldest chat evicted");
 	} finally {
 		await fx.cleanup();
 	}

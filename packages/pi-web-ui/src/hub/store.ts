@@ -8,6 +8,19 @@ import type { WebUiPaths } from "../config.ts";
 
 const AGENT_KEY = /^[A-Za-z0-9_-]{8,80}$/;
 const MAX_MARKS = 5000;
+/** A tool-call chip is one short line, so it uses a fraction of the history budget of a chat message. */
+export const TOOL_CHIP_WEIGHT = 0.1;
+
+/** History budget used by one message: chat messages count 1, tool-call chips a tenth. */
+export function messageWeight(message: ChatMessage): number {
+	return message.role === "tool" ? TOOL_CHIP_WEIGHT : 1;
+}
+
+function historyWeight(messages: ChatMessage[]): number {
+	let total = 0;
+	for (const message of messages) total += messageWeight(message);
+	return total;
+}
 /** Cleared marks (reviewed flags, removed highlights/bookmarks) disappear this long after being cleared. */
 export const CLEARED_TTL_MS = 24 * 60 * 60 * 1000;
 /** An agent that left the team registry and has been offline this long loses its history and state. */
@@ -187,8 +200,12 @@ export class HubStore {
 		// pushed to memory before their own queued writes run).
 		let snapshot: string | undefined;
 		let droppedImages: string[] = [];
-		if (messages.length > Math.ceil(this.maxMessages * 1.25)) {
-			const dropped = messages.splice(0, messages.length - this.maxMessages);
+		if (historyWeight(messages) > Math.ceil(this.maxMessages * 1.25)) {
+			// Drop from the front until the remaining history fits the budget.
+			let keepFrom = 0;
+			let weight = historyWeight(messages);
+			while (keepFrom < messages.length - 1 && weight > this.maxMessages) weight -= messageWeight(messages[keepFrom++] as ChatMessage);
+			const dropped = messages.splice(0, keepFrom);
 			droppedImages = dropped.flatMap((m) => (m.image ? [m.image.id] : []));
 			snapshot = `${messages.map((m) => JSON.stringify(m)).join("\n")}\n`;
 		}
