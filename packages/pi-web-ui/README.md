@@ -6,12 +6,11 @@ signals (flags, highlights, bookmarks). It has two parts:
 
 - **Hub** (`pi-web-ui serve`): a long-lived server that serves the web app,
   owns chat history, and talks to agents. It is not started by any Pi session.
-- **Bridge** (this package's Pi extension): loaded in each Pi session, but
-  inert until that project opts in. It streams the conversation to the hub and
+- **Bridge** (this package's Pi extension): loaded in each Pi session. It streams the conversation to the hub and
   injects prompts that arrive from the browser.
 
-Nothing runs unless you configure it: no config file means no server, and no
-opt-in means the bridge does nothing.
+Nothing runs unless you configure it: no config file means no server, and the
+bridge does nothing on a machine without one.
 
 ## Setup
 
@@ -24,15 +23,20 @@ pi-web-ui serve                            # run the hub (use a service manager 
 `--password-stdin` reads the password from stdin for scripting. Passwords need
 at least 10 characters and are stored only as scrypt hashes.
 
-Opt a project in by creating `.pi/web-ui.json` in it:
+Every Pi session on the machine connects automatically once
+`~/.pi/agent/pi-web-ui/config.json` exists, so remotely created agents show up
+with no per-project step. With no config the extension does nothing. Existing
+sessions pick it up on their next `/reload`.
 
-```json
-{ "autoStart": true }
-```
-
-or run `/web start` inside a Pi session (`/web stop`, `/web status`). The
-bridge reconnects quietly if the hub is down, buffers up to 200 messages while
-disconnected, and survives `/reload`.
+- Only the main session of a Pi process connects. Subagents run as child
+  sessions in the same process and are deliberately never shown.
+- `/web stop` disconnects one session until its next start or reload;
+  `/web start` reconnects it; `/web status` shows the state.
+- The bridge reconnects quietly if the hub is down, buffers up to 200 messages
+  while disconnected, and survives `/reload`.
+- An agent's name and team tags come from the team registry (matched by Pi
+  session id); a session that is not registered still appears while connected,
+  under its directory name.
 
 ## Configuration
 

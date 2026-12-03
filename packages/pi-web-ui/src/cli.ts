@@ -32,7 +32,7 @@ Options for init and add-user:
   --password-stdin    read the password from stdin instead of prompting
 
 Config:  ${"$"}PI_WEB_UI_DIR/config.json (default ~/.pi/agent/pi-web-ui/config.json), hand-edited, mode 0600.
-Per-project opt-in for a Pi session: {"autoStart": true} in .pi/web-ui.json, or /web start inside Pi.
+Pi sessions on this machine connect automatically once this config exists; /web stop and /web start toggle one session.
 `;
 
 interface Parsed {

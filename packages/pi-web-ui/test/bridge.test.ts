@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,7 +8,7 @@ import piWebUi from "../src/bridge/index.ts";
 import { BridgeClient } from "../src/bridge/client.ts";
 import { classifyForeignUserText, customNoteText, formatWebPrompt, toolLabel } from "../src/bridge/format.ts";
 import type { AgentStatus, HubToBrowser } from "../src/protocol.ts";
-import { KEY, PNG, agentOf, agentsMsg, fixture, login, openBrowser } from "./helpers.ts";
+import { KEY, KEY2, PNG, agentOf, agentsMsg, fixture, login, openBrowser } from "./helpers.ts";
 
 // ─── pure helpers ────────────────────────────────────────────────────────────
 
@@ -191,8 +191,7 @@ async function withExtension(
 ): Promise<void> {
 	const fx = await fixture();
 	const cwd = await mkdtemp(join(tmpdir(), "pwu-cwd-"));
-	await mkdir(join(cwd, ".pi"), { recursive: true });
-	await writeFile(join(cwd, ".pi", "web-ui.json"), JSON.stringify({ autoStart: true }));
+	await writeFile(join(fx.dir, "config.json"), "{}");
 	const previous = process.env.PI_WEB_UI_DIR;
 	process.env.PI_WEB_UI_DIR = fx.dir;
 	const fake = fakePi();
@@ -204,8 +203,11 @@ async function withExtension(
 		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
 		await fake.fire("session_start", { reason: "startup" }, ctx);
 		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.connected === true, "bridge connect");
-		await run({ fx, browser, fake, ctx, cwd });
-		await fake.fire("session_shutdown", { reason: "quit" }, ctx);
+		try {
+			await run({ fx, browser, fake, ctx, cwd });
+		} finally {
+			await fake.fire("session_shutdown", { reason: "quit" }, ctx);
+		}
 		browser.close();
 	} finally {
 		if (previous === undefined) delete process.env.PI_WEB_UI_DIR;
@@ -218,17 +220,18 @@ async function withExtension(
 const messageWith = (text: string) => (m: HubToBrowser): m is Extract<HubToBrowser, { type: "message" }> =>
 	m.type === "message" && m.message.text === text;
 
-test("a project that did not opt in never connects", async () => {
+test("with no hub config on the machine the bridge stays inert", async () => {
 	const fx = await fixture();
 	const cwd = await mkdtemp(join(tmpdir(), "pwu-cwd-"));
 	const previous = process.env.PI_WEB_UI_DIR;
 	process.env.PI_WEB_UI_DIR = fx.dir;
 	const fake = fakePi();
 	piWebUi(fake.pi);
+	const ctx = fakeCtx(cwd);
 	try {
 		const browser = await openBrowser(fx, (await login(fx)).cookie ?? "");
 		await browser.waitFor(agentsMsg);
-		await fake.fire("session_start", { reason: "startup" }, fakeCtx(cwd));
+		await fake.fire("session_start", { reason: "startup" }, ctx);
 		// A second, deterministic round trip proves nothing connected in between.
 		browser.send({ type: "pin", agentKey: KEY, on: true });
 		const after = await browser.next(agentsMsg);
@@ -236,11 +239,51 @@ test("a project that did not opt in never connects", async () => {
 		assert.equal(fake.tools.size, 0);
 		browser.close();
 	} finally {
+		await fake.fire("session_shutdown", { reason: "quit" }, ctx);
 		if (previous === undefined) delete process.env.PI_WEB_UI_DIR;
 		else process.env.PI_WEB_UI_DIR = previous;
 		await fx.cleanup();
 		await rm(cwd, { recursive: true, force: true });
 	}
+});
+
+test("only the main session of a process connects; subagent child sessions never do", async () => {
+	await withExtension(async ({ browser, ctx, cwd }) => {
+		// A subagent is a child session in the same process that loads the same extension.
+		const child = fakePi();
+		piWebUi(child.pi);
+		const childCtx = fakeCtx(cwd);
+		(childCtx as any).sessionManager = { getSessionId: () => KEY2 };
+		await child.fire("session_start", { reason: "startup" }, childCtx);
+		await child.fire("agent_start", {}, childCtx);
+		await child.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "child output" }] } }, childCtx);
+		// A deterministic round trip through the hub: the child produced nothing and did not connect.
+		browser.send({ type: "pin", agentKey: KEY2, on: true });
+		const agents = (await browser.next(agentsMsg)) as Extract<HubToBrowser, { type: "agents" }>;
+		assert.equal(agentOf(agents, KEY2)?.connected, false);
+		assert.equal(agentOf(agents, KEY)?.connected, true);
+		assert.equal(child.tools.size, 0);
+		const manual = child.commands.get("web");
+		let said = "";
+		await manual?.handler("start", { ...childCtx, ui: { ...childCtx.ui, notify: (text: string) => void (said = text) } });
+		assert.match(said, /not the main session/);
+		// The child shutting down must not release the root's slot or disconnect it.
+		await child.fire("session_shutdown", { reason: "quit" }, childCtx);
+		browser.send({ type: "pin", agentKey: KEY2, on: false });
+		const after = (await browser.next(agentsMsg)) as Extract<HubToBrowser, { type: "agents" }>;
+		assert.equal(agentOf(after, KEY)?.connected, true);
+		void ctx;
+	});
+});
+
+test("/web stop disconnects one session and /web start reconnects it", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		const web = fake.commands.get("web");
+		await web?.handler("stop", ctx);
+		await browser.next((m) => agentsMsg(m) && agentOf(m)?.connected === false);
+		await web?.handler("start", ctx);
+		await browser.next((m) => agentsMsg(m) && agentOf(m)?.connected === true);
+	});
 });
 
 test("web prompts reach the agent attributed, are not echoed back, and the reply is mirrored", async () => {

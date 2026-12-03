@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 
@@ -8,7 +9,7 @@ import { Type } from "typebox";
 import { createControlCommands, isControlMessage, runControlMessage } from "pi-discord-remote/extensions/control-commands.ts";
 import type { ControlEnv } from "pi-discord-remote/extensions/control-commands.ts";
 
-import { loadProjectOptIn, webUiDir, webUiPaths } from "../config.ts";
+import { webUiDir, webUiPaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
 import type { AgentStatus, PromptFromWeb } from "../protocol.ts";
 import { BridgeClient } from "./client.ts";
@@ -23,14 +24,14 @@ const WATCH_RESPONSE_CHANNEL = "pi-watch:response:v1";
 const WATCH_REQUEST_SCHEMA = "pi-watch.extension-request.v1";
 const WATCH_RESPONSE_SCHEMA = "pi-watch.extension-response.v1";
 const STATUS_TIMEOUT_MS = 500;
-/** Carries "the web bridge was on" across /reload, which replaces the runtime but not the process. */
-const STATE_KEY = Symbol.for("pi-web-ui.bridge-state");
 const RELOAD_ACK_KEY = Symbol.for("pi-web-ui.reload-ack");
-
-interface CarriedState {
-	sessionId: string;
-	enabled: boolean;
-}
+/**
+ * One bridge per process. Pi subagents run as child sessions in the same process
+ * and load every extension, so without this each subagent would connect as a
+ * separate fake agent. The first (root) session claims the slot; only its owner
+ * releases it, when that runtime shuts down.
+ */
+const OWNER_KEY = Symbol.for("pi-web-ui.bridge-owner");
 
 const WEB_COMMANDS = createControlCommands({
 	prefix: "/",
@@ -58,6 +59,9 @@ export default function piWebUi(pi: ExtensionAPI): void {
 	let responseUnsubscribers: Array<() => void> = [];
 	const pendingStatus = new Map<string, (tasks: Array<Record<string, unknown>> | undefined) => void>();
 	let toolRegistered = false;
+	/** Identity of this runtime instance, for the process-wide owner slot. */
+	const self = {};
+	let isRoot = false;
 
 	// ── status ────────────────────────────────────────────────────────────────
 
@@ -194,8 +198,17 @@ export default function piWebUi(pi: ExtensionAPI): void {
 
 	// ── connection ────────────────────────────────────────────────────────────
 
-	function carry(): void {
-		if (sessionId) Reflect.set(globalThis, STATE_KEY, { sessionId, enabled } satisfies CarriedState);
+	function claimRoot(): boolean {
+		const owner = Reflect.get(globalThis, OWNER_KEY);
+		if (owner === undefined || owner === self) {
+			Reflect.set(globalThis, OWNER_KEY, self);
+			return true;
+		}
+		return false;
+	}
+
+	function releaseRoot(): void {
+		if (Reflect.get(globalThis, OWNER_KEY) === self) Reflect.deleteProperty(globalThis, OWNER_KEY);
 	}
 
 	function startBridge(ctx: AnyCtx): void {
@@ -218,7 +231,6 @@ export default function piWebUi(pi: ExtensionAPI): void {
 			},
 		});
 		client.start();
-		carry();
 		void refreshCounts();
 	}
 
@@ -312,7 +324,6 @@ export default function piWebUi(pi: ExtensionAPI): void {
 	/** Only command handlers may call ctx.reload(), so dispatch the internal command. */
 	function dispatchReload(): void {
 		if (sessionId) Reflect.set(globalThis, RELOAD_ACK_KEY, { sessionId });
-		carry();
 		pi.sendUserMessage("/web-reload", { expandPromptTemplates: true });
 	}
 
@@ -477,24 +488,18 @@ export default function piWebUi(pi: ExtensionAPI): void {
 		sessionId = ctx.sessionManager?.getSessionId?.() ?? null;
 		busy = false;
 		activity = null;
-		let start = false;
-		if (event?.reason === "reload") {
-			const carried = Reflect.get(globalThis, STATE_KEY) as CarriedState | undefined;
-			start = Boolean(carried?.enabled && carried.sessionId === sessionId);
-		} else if (event?.reason === "startup" || event?.reason === "new" || event?.reason === "resume") {
-			const optIn = await loadProjectOptIn(ctx.cwd ?? process.cwd());
-			start = optIn.autoStart;
-		}
-		if (start) startBridge(ctx);
+		// Every root session connects by default when a hub is configured on this
+		// machine; with no config the extension stays inert. /web stop lasts until
+		// the next session start or reload.
+		isRoot = claimRoot();
+		if (isRoot && existsSync(webUiPaths(webUiDir()).config)) startBridge(ctx);
+		void event;
 	});
 
-	pi.on("session_shutdown", async (event: AnyCtx) => {
-		// A reload replaces the runtime, so the next one reconnects; remember that it was on.
-		const keep = event?.reason === "reload" && enabled && sessionId !== null;
-		const carried: CarriedState | undefined = keep ? { sessionId: sessionId as string, enabled: true } : undefined;
+	pi.on("session_shutdown", async () => {
 		stopBridge();
-		if (carried) Reflect.set(globalThis, STATE_KEY, carried);
-		else Reflect.deleteProperty(globalThis, STATE_KEY);
+		releaseRoot();
+		isRoot = false;
 		ctxRef = null;
 		sessionId = null;
 	});
@@ -509,6 +514,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 			};
 			if (sub === "start") {
 				if (client) return say("Already connected to the web hub.");
+				if (!isRoot) return say("This is not the main session of its process (for example a subagent), so it does not connect.", "warning");
 				sessionId = ctx.sessionManager?.getSessionId?.() ?? sessionId;
 				startBridge(ctx);
 				return say(`Connecting to the web hub at ${webUiPaths(webUiDir()).socket}. If it is not running, start it with \`pi-web-ui serve\`; this session reconnects automatically.`);
@@ -516,11 +522,10 @@ export default function piWebUi(pi: ExtensionAPI): void {
 			if (sub === "stop") {
 				if (!client) return say("Not connected.");
 				stopBridge(ctx);
-				Reflect.deleteProperty(globalThis, STATE_KEY);
 				return say("Disconnected from the web hub.");
 			}
 			if (sub === "status") {
-				return say(client ? (client.connected ? "Connected to the web hub." : "Waiting for the web hub (retrying).") : "Not connected. Use /web start, or set {\"autoStart\": true} in .pi/web-ui.json.");
+				return say(client ? (client.connected ? "Connected to the web hub." : "Waiting for the web hub (retrying).") : (existsSync(webUiPaths(webUiDir()).config) ? "Not connected. Use /web start." : "Not connected: no web UI config on this machine (run pi-web-ui init)."));
 			}
 			return say("Usage: /web start | stop | status", "warning");
 		},

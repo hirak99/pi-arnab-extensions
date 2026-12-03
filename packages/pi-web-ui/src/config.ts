@@ -138,17 +138,3 @@ export async function saveConfig(path: string, config: WebUiConfig): Promise<voi
 export function isLoopbackHost(host: string): boolean {
 	return host === "127.0.0.1" || host === "::1" || host === "localhost";
 }
-
-export interface ProjectOptIn {
-	autoStart: boolean;
-}
-
-/** Reads `<cwd>/.pi/web-ui.json`; a missing or malformed file means "not opted in". */
-export async function loadProjectOptIn(cwd: string): Promise<ProjectOptIn> {
-	try {
-		const raw = JSON.parse(await readFile(join(cwd, ".pi", "web-ui.json"), "utf8")) as { autoStart?: unknown };
-		return { autoStart: raw?.autoStart === true };
-	} catch {
-		return { autoStart: false };
-	}
-}
