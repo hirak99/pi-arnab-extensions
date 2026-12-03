@@ -115,6 +115,10 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   UI-only and the original name is always shown too.
 - **Status bar**: idle/busy and current tool, running jobs, watchers and
   subagents, model and thinking level, context usage.
+- **Phones**: scrolling the chat down folds the header, status bar and tabs away
+  and leaves a slim line with the agent's name, state and open reviews;
+  scrolling up, reaching the top, or tapping the slim line brings them back.
+  Only your own scrolling does this, not new messages or history loading.
 - **Chat**: assistant text and tool-call chips, as in Discord; no reasoning
   or tool output. Messages from several people are attributed like Discord:
   the agent sees `[Name (id: user-id)]: …`.

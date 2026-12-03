@@ -70,6 +70,7 @@ main > :nth-child(1) { grid-row:1; } main > :nth-child(2) { grid-row:2; } main >
 main > :nth-child(4) { grid-row:4; } main > :nth-child(5) { grid-row:5; } main > :nth-child(6) { grid-row:6; }
 main { display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto auto; min-width:0; min-height:0; position:relative; }
 .chead { display:flex; align-items:center; gap:12px; padding:12px 20px; border-bottom:1px solid var(--line); background:var(--panel); flex-wrap:wrap; min-height:50px; }
+.chead .sline { display:none; }
 .chead h1 { font-size:17px; margin:0; }
 .chead .orig { font-size:13px; }
 .chead .tag { font-size:11px; padding:1px 8px; border-radius:999px; border:1px solid var(--line); color:var(--muted); }
@@ -211,4 +212,17 @@ kbd { background:var(--panel2); border:1px solid var(--line); border-radius:4px;
   .composer textarea { font-size:16px; }
   button.send, button.stop { padding:10px 12px; }
   .hint { display:none; }
+}
+
+/* Phones: fold the bars away while reading (see reading.js); a slim line stays. */
+@media (max-width:780px) {
+  .app { transition:grid-template-rows .2s ease; }
+  body.reading .app { grid-template-rows:0 minmax(0,1fr); }
+  body.reading header.top { overflow:hidden; border-bottom:0; }
+  body.reading .status, body.reading .tabs { display:none; }
+  body.reading .chead { padding:4px 12px; min-height:0; flex-wrap:nowrap; gap:8px; cursor:pointer; }
+  body.reading .chead h1 { font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  body.reading .chead .orig, body.reading .chead .tag, body.reading .chead .pencil { display:none; }
+  body.reading .chead .sline { display:inline-flex; align-items:center; gap:6px; flex:none; font-size:12px; color:var(--muted); white-space:nowrap; }
+  .chead .sline .dot { width:8px; height:8px; margin-top:0; }
 }

@@ -6,6 +6,7 @@ import { initFeed, renderFeed, resetRead } from "./feed.js";
 import { initBoard, renderBoard, renderTabs } from "./board.js";
 import { initComposer, renderComposer } from "./composer.js";
 import { initViewport } from "./viewport.js";
+import { initReading } from "./reading.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -20,7 +21,10 @@ function renderUser() {
 function renderChatHeader() {
 	const a = selectedAgent();
 	$("chead").innerHTML = a
-		? `<h1>${esc(agentLabel(a))} <span class="pencil" id="rename" title="Rename (alias only)">✎</span></h1><span class="orig">${esc(a.name)}</span>` +
+		? `<h1>${esc(agentLabel(a))} <span class="pencil" id="rename" title="Rename (alias only)">✎</span></h1>` +
+			// The slim line shown while the bars are folded away on phones: state, and open reviews.
+			`<span class="sline"><span class="dot ${esc(a.state)}"></span>${esc(a.state === "busy" ? `working${a.activity ? ` · ${a.activity}` : ""}` : a.state)}${a.flags > 0 ? ` · ⚑ ${a.flags}` : ""}</span>` +
+			`<span class="orig">${esc(a.name)}</span>` +
 			a.teams.map((t) => `<span class="tag">${esc(t)}</span>`).join("")
 		: '<h1 class="orig">No agent selected</h1>';
 }
@@ -232,6 +236,7 @@ function wire() {
 	initBoard();
 	initComposer();
 	initViewport();
+	initReading();
 	on("select", () => {
 		renderAll();
 	});
