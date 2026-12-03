@@ -59,8 +59,12 @@ export function renderComposer() {
 	input.disabled = off;
 	$("sendbtn").disabled = off;
 	$("stop").disabled = off;
-	// On phones Stop only appears while there is something to stop (see styles.css).
-	$("stop").dataset.busy = String(agent?.state === "busy");
+	// Stop only does something while the agent is working: phones hide it otherwise (see
+	// styles.css) and desktop greys it out. Typing /stop works either way.
+	const busy = agent?.state === "busy";
+	$("stop").dataset.busy = String(busy);
+	$("stop").setAttribute("aria-disabled", String(!busy));
+	$("stop").title = off ? "Agent is offline" : busy ? "Interrupt the agent (or type /stop)" : "Nothing to stop (or type /stop)";
 	input.placeholder = !agent ? "Select an agent to start chatting…" : off ? "Agent is offline — messages can't be delivered until it reconnects." : "Message the agent…";
 	renderQuote();
 }
@@ -128,7 +132,9 @@ export function initComposer() {
 	$("sendbtn").addEventListener("click", submit);
 	$("stop").addEventListener("click", () => {
 		const agent = selectedAgent();
-		if (agent && agent.connected && !send({ type: "send", agentKey: agent.key, text: "/stop" })) toast("Not connected.");
+		if (!agent || !agent.connected) return;
+		if (agent.state !== "busy") return toast("Nothing to stop. (Typing /stop still works.)");
+		if (!send({ type: "send", agentKey: agent.key, text: "/stop" })) toast("Not connected.");
 	});
 	$("qchip").addEventListener("click", (e) => {
 		if (e.target.closest("#qx")) {

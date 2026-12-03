@@ -121,7 +121,8 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   Only your own scrolling does this, not new messages or history loading. They
   also fold while the message box has focus (the on-screen keyboard leaves
   little room) and return when it loses focus. Send is a ➤ icon, and Stop (a ■
-  icon) only appears while the agent is busy.
+  icon) only appears while the agent is busy. On desktop Stop is greyed out
+  while the agent is idle; typing `/stop` works either way.
 - **Copy**: the 📋 button in a message's hover actions (tap the message on a
   touch screen) copies its markdown as written; a card's `[Review Needed]` or
   `[Highlight]` label is left out. Images have no copy button.

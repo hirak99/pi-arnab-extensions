@@ -161,6 +161,7 @@ figcaption { font-size:13px; color:var(--muted); margin-top:4px; }
 .composer textarea:disabled { opacity:.6; }
 button.send { padding:10px 18px; border-radius:10px; border:0; background:var(--accent); color:#fff; font-weight:600; }
 button.send .ico { display:none; }
+button.stop[data-busy="false"] { opacity:.4; cursor:not-allowed; }
 button.stop { padding:10px 14px; border-radius:10px; border:1px solid #7a2e2e; background:transparent; color:var(--err); }
 button:disabled { opacity:.45; cursor:not-allowed; }
 .hint { font-size:12px; color:var(--muted); padding:0 20px 10px; background:var(--panel); }
