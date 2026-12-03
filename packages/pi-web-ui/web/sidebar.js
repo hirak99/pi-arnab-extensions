@@ -28,8 +28,9 @@ function row(a) {
 	const chips = [
 		a.flags > 0 ? `<span class="chip flag">⚑ ${a.flags}</span>` : "",
 		a.highlights > 0 ? `<span class="chip star">★ ${a.highlights}</span>` : "",
-		a.jobs > 0 ? `<span class="chip">🧵 ${a.jobs}</span>` : "",
-		a.watches > 0 ? `<span class="chip">👀 ${a.watches}</span>` : "",
+		a.jobs > 0 ? `<span class="chip" title="${a.jobs} background job${a.jobs === 1 ? "" : "s"}">🧵 ${a.jobs}</span>` : "",
+		a.watches > 0 ? `<span class="chip" title="${a.watches} watcher${a.watches === 1 ? "" : "s"}">👀 ${a.watches}</span>` : "",
+		a.subagents > 0 ? `<span class="chip" title="${a.subagents} subagent${a.subagents === 1 ? "" : "s"}">🤖 ${a.subagents}</span>` : "",
 	].join("");
 	const cls = ["agent", a.key === store.selected ? "sel" : "", a.flags > 0 ? "flagged" : "", a.pinned ? "pinned" : ""].join(" ");
 	return `<div class="${cls}" data-key="${esc(a.key)}">
