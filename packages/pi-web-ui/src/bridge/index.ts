@@ -354,17 +354,19 @@ export default function piWebUi(pi: ExtensionAPI): void {
 				? "Ask the person using the web UI for a decision or review. Posts a card with your title and details in the chat " +
 					"and lists it on their review board until they answer. Their reply arrives as a message that starts with " +
 					"[Re: <title>]. Use it sparingly, only when you need their input to continue or a decision only they can make; " +
-					"for everything else just write your message. Optional `to` names who it is for."
+					"for everything else just write your message. `to` names who it is for; it is required when the web UI has more than " +
+					"one user (see web_list_users), and [\"all\"] addresses everyone."
 				: "Highlight a key result in the web UI so it stays easy to find: posts a card with your title and details and " +
 					"lists it on the board's Highlights tab. Use it sparingly, for a finished result worth keeping (a table, a " +
-					"number, a conclusion), not for routine progress. Optional `to` names who it is for.",
+					"number, a conclusion), not for routine progress. `to` names who it is for; it is required when the web UI has more " +
+					"than one user (see web_list_users), and [\"all\"] addresses everyone.",
 			promptSnippet: review ? "Ask the web UI user to review or decide something" : "Highlight a key result in the web UI",
 			parameters: Type.Object({
 				title: Type.String({ description: "One-line summary, at most 100 characters. It becomes the card title and the reply tag." }),
 				details: Type.Optional(Type.String({ description: "Markdown body shown in the card: the question, options or the result itself." })),
 				to: Type.Optional(
 					Type.Array(Type.String(), {
-						description: 'User ids this is for (see web_list_users), or ["all"]. Omit to address everyone.',
+						description: 'User ids this is for (see web_list_users), or ["all"] for everyone. Required unless there is only one user.',
 					}),
 				),
 			}),

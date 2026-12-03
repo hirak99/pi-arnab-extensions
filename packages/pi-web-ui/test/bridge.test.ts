@@ -413,7 +413,12 @@ test("review, highlight and user-list tools post cards, explain mistakes, and th
 		for (const name of names) assert.ok(fake.tools.get(name), `${name} registered once connected`);
 		assert.match(fake.tools.get("web_request_review").description, /\[Re: <title>\]/);
 
-		const review = await fake.tools.get("web_request_review").execute("1", { title: "Ship it?", details: "All green." }, undefined, undefined, ctx);
+		// Two users are configured, so the addressee is required.
+		const unaddressed = await fake.tools.get("web_request_review").execute("0", { title: "Ship it?" }, undefined, undefined, ctx);
+		assert.equal(unaddressed.details.ok, false);
+		assert.match(unaddressed.content[0].text, /^to is required: .*valid ids: arnab, johnny/);
+
+		const review = await fake.tools.get("web_request_review").execute("1", { title: "Ship it?", details: "All green.", to: ["arnab"] }, undefined, undefined, ctx);
 		assert.equal(review.details.ok, true);
 		assert.match(review.content[0].text, /\[Re: Ship it\?\]/);
 		const card = await browser.waitFor(messageWith("[Review Needed] Ship it?\nAll green."));

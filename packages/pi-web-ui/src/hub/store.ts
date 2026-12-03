@@ -264,25 +264,71 @@ export class HubStore {
 
 	// ── marks ──────────────────────────────────────────────────────────────────
 
-	private expired(mark: Mark, now: number): boolean {
-		if (mark.state !== "cleared") return false;
-		const clearedAt = Date.parse(mark.clearedAt ?? mark.at);
-		return Number.isFinite(clearedAt) && now - clearedAt >= CLEARED_TTL_MS;
+	/**
+	 * When and by whom a mark closed for this viewer, if it did: a shared close
+	 * (bookmarks, human highlights, older marks), the viewer's own clear, or an
+	 * answer to a flag. The earliest one counts.
+	 */
+	private closure(mark: Mark, viewer: string): { at: number; by: string; answered: boolean } | undefined {
+		const found: Array<{ at: number; by: string; answered: boolean }> = [];
+		const add = (iso: string | undefined, by: string | undefined, answered: boolean) => {
+			const at = Date.parse(iso ?? "");
+			if (Number.isFinite(at)) found.push({ at, by: by ?? "", answered });
+		};
+		if (mark.state === "cleared") add(mark.clearedAt ?? mark.at, mark.clearedBy, false);
+		if (mark.clears?.[viewer]) add(mark.clears[viewer], viewer, false);
+		if (mark.kind === "flag" && mark.answeredAt) add(mark.answeredAt, mark.answeredBy, true);
+		found.sort((a, b) => a.at - b.at);
+		return found[0];
 	}
 
-	/** Shared marks plus the viewer's own bookmarks; cleared marks past their retention are never shown. */
+	/** Whether a flag or highlight is addressed to the viewer (or to everyone). */
+	isFor(mark: Mark, viewer: string): boolean {
+		if (mark.kind === "bookmark") return mark.owner === viewer;
+		return !mark.to || mark.to.includes("all") || mark.to.includes(viewer);
+	}
+
+	/**
+	 * The viewer's marks, each with state, clearedBy/clearedAt, answered and
+	 * forYou worked out for that viewer. Other users' bookmarks, and marks whose
+	 * closure is past its retention for this viewer, are left out.
+	 */
 	marksFor(key: string, viewer: string, now = Date.now()): Mark[] {
-		return this.state.marks.filter(
-			(mark) => mark.agentKey === key && (mark.kind !== "bookmark" || mark.owner === viewer) && !this.expired(mark, now),
-		);
+		const result: Mark[] = [];
+		for (const mark of this.state.marks) {
+			if (mark.agentKey !== key || (mark.kind === "bookmark" && mark.owner !== viewer)) continue;
+			const closed = this.closure(mark, viewer);
+			if (closed && now - closed.at >= CLEARED_TTL_MS) continue;
+			const { clears: _clears, ...rest } = mark;
+			const { clearedBy: _by, clearedAt: _at, ...base } = rest;
+			result.push({
+				...base,
+				state: closed ? "cleared" : "set",
+				...(closed ? { clearedBy: closed.by, clearedAt: new Date(closed.at).toISOString() } : {}),
+				...(closed?.answered ? { answered: true } : {}),
+				forYou: this.isFor(mark, viewer),
+			});
+		}
+		return result;
 	}
 
-	/** Deletes expired cleared marks and returns the agent keys whose boards changed. */
-	pruneCleared(now = Date.now()): string[] {
+	/**
+	 * Deletes marks that every addressee has closed and whose retention has
+	 * passed, and returns the agent keys whose boards changed. `users` is every
+	 * configured user id, used to resolve "everyone".
+	 */
+	pruneCleared(users: string[], now = Date.now()): string[] {
 		const affected = new Set<string>();
 		const kept: Mark[] = [];
 		for (const mark of this.state.marks) {
-			if (this.expired(mark, now)) affected.add(mark.agentKey);
+			// Users who no longer exist cannot see the mark, so they do not hold it back.
+			const audience = mark.kind === "bookmark" ? [mark.owner ?? ""] : (!mark.to || mark.to.includes("all") ? users : mark.to.filter((id) => users.includes(id)));
+			const gone =
+				audience.every((viewer) => {
+					const closed = this.closure(mark, viewer);
+					return closed !== undefined && now - closed.at >= CLEARED_TTL_MS;
+				});
+			if (gone) affected.add(mark.agentKey);
 			else kept.push(mark);
 		}
 		if (affected.size > 0) {
@@ -292,17 +338,17 @@ export class HubStore {
 		return [...affected];
 	}
 
-	/** Open flag count and newest flag title, shared across viewers. */
-	flagSummary(key: string): { flags: number; flagTitle?: string; highlights: number } {
+	/** The viewer's open flag count and newest flag title, and open highlights, counting only what is addressed to them. */
+	flagSummary(key: string, viewer: string): { flags: number; flagTitle?: string; highlights: number } {
 		let flags = 0;
 		let flagTitle: string | undefined;
 		let highlights = 0;
 		for (const mark of this.state.marks) {
-			if (mark.agentKey !== key || mark.state !== "set") continue;
+			if (mark.agentKey !== key || mark.kind === "bookmark" || !this.isFor(mark, viewer) || this.closure(mark, viewer)) continue;
 			if (mark.kind === "flag") {
 				flags++;
 				flagTitle = mark.title;
-			} else if (mark.kind === "highlight") highlights++;
+			} else highlights++;
 		}
 		return { flags, ...(flagTitle !== undefined ? { flagTitle } : {}), highlights };
 	}
@@ -354,31 +400,51 @@ export class HubStore {
 		return mark;
 	}
 
-	/** Clears a mark. Bookmarks can only be cleared by their owner. */
-	clearMark(id: string, by: string): Mark | undefined {
-		const mark = this.getMark(id);
-		if (!mark || mark.state === "cleared") return undefined;
-		if (mark.kind === "bookmark" && mark.owner !== by) return undefined;
+	/**
+	 * Closes a mark for one user. A flag or highlight written by an agent is cleared
+	 * only for that user; bookmarks (owner only) and human highlights close for everyone.
+	 * Returns undefined when there is nothing to do.
+	 */
+	private closeFor(mark: Mark, by: string): boolean {
+		if (this.closure(mark, by)) return false;
+		const now = new Date().toISOString();
+		if (mark.kind === "bookmark") {
+			if (mark.owner !== by) return false;
+		} else if (mark.by === "agent") {
+			(mark.clears ??= {})[by] = now;
+			return true;
+		}
 		mark.state = "cleared";
 		mark.clearedBy = by;
-		mark.clearedAt = new Date().toISOString();
+		mark.clearedAt = now;
+		return true;
+	}
+
+	clearMark(id: string, by: string): Mark | undefined {
+		const mark = this.getMark(id);
+		if (!mark || !this.closeFor(mark, by)) return undefined;
 		this.touch();
 		return mark;
 	}
 
-	/** Clears every set mark of the given kind on a message (used to toggle off). */
+	/** Clears the viewer's marks of one kind on a message (used to toggle off). */
 	clearMarksOnMessage(agentKey: string, messageId: string, kind: MarkKind, by: string): Mark[] {
-		const cleared: Mark[] = [];
-		for (const mark of this.state.marks) {
-			if (mark.agentKey !== agentKey || mark.messageId !== messageId || mark.kind !== kind || mark.state !== "set") continue;
-			if (kind === "bookmark" && mark.owner !== by) continue;
-			mark.state = "cleared";
-			mark.clearedBy = by;
-			mark.clearedAt = new Date().toISOString();
-			cleared.push(mark);
-		}
+		const cleared = this.state.marks.filter((mark) => mark.agentKey === agentKey && mark.messageId === messageId && mark.kind === kind && this.closeFor(mark, by));
 		if (cleared.length > 0) this.touch();
 		return cleared;
+	}
+
+	/** Records that someone replied to the flags on a message, closing them for every addressee. */
+	answerFlags(agentKey: string, messageId: string, by: string): Mark[] {
+		const answered: Mark[] = [];
+		for (const mark of this.state.marks) {
+			if (mark.agentKey !== agentKey || mark.messageId !== messageId || mark.kind !== "flag" || mark.answeredAt || mark.state === "cleared") continue;
+			mark.answeredBy = by;
+			mark.answeredAt = new Date().toISOString();
+			answered.push(mark);
+		}
+		if (answered.length > 0) this.touch();
+		return answered;
 	}
 
 	// ── per-user prefs, aliases, remembered agents ────────────────────────────

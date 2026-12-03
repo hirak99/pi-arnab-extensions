@@ -85,12 +85,28 @@ export interface Mark {
 	by: string;
 	/** Owner of a bookmark; undefined for shared marks. */
 	owner?: string;
-	/** Web user ids a flag or highlight is for; undefined means everyone. */
+	/**
+	 * Web user ids a flag or highlight is for; `["all"]` (or undefined, on older
+	 * marks and human highlights) means everyone.
+	 */
 	to?: string[];
 	at: string;
+	/**
+	 * Stored: "cleared" means closed for everyone (bookmarks, human highlights,
+	 * older marks). Sent to a browser: the state for that viewer.
+	 */
 	state: "set" | "cleared";
 	clearedBy?: string;
 	clearedAt?: string;
+	/** Stored on agent marks: when each user cleared it for themselves. Never sent to browsers. */
+	clears?: Record<string, string>;
+	/** A flag is answered, for everyone, when someone replies to it. */
+	answeredBy?: string;
+	answeredAt?: string;
+	/** Sent to a browser only: the viewer is an addressee (or it is for everyone). */
+	forYou?: boolean;
+	/** Sent to a browser only: it closed for this viewer because the flag was answered. */
+	answered?: boolean;
 }
 
 // ─── Agents ──────────────────────────────────────────────────────────────────

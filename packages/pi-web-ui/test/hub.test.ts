@@ -211,11 +211,18 @@ test("agents combine the registry with live bridge status, and chat reaches the 
 	}
 });
 
+const USERS = ["arnab", "johnny"];
 let cardRequests = 0;
 /** Posts a flag or highlight card the way the bridge tools do and waits for the hub's answer. */
-async function postCard(bridge: Awaited<ReturnType<typeof openBridge>>, kind: "flag" | "highlight", title: string, details?: string): Promise<void> {
+async function postCard(
+	bridge: Awaited<ReturnType<typeof openBridge>>,
+	kind: "flag" | "highlight",
+	title: string,
+	details?: string,
+	to: string[] = ["all"],
+): Promise<void> {
 	const requestId = `card-${++cardRequests}`;
-	bridge.send({ type: "flag", requestId, kind, title, ...(details ? { details } : {}) } satisfies BridgeToHub);
+	bridge.send({ type: "flag", requestId, kind, title, to, ...(details ? { details } : {}) } satisfies BridgeToHub);
 	const result = await bridge.waitFor((m): m is Extract<HubToBridge, { type: "flagResult" }> => m.type === "flagResult" && m.requestId === requestId);
 	assert.equal(result.ok, true, result.error);
 }
@@ -417,8 +424,8 @@ test("cleared marks expire after 24 hours while open marks never do", async () =
 		const bridge = await openBridge(fx);
 		arnab.send({ type: "open", agentKey: KEY });
 		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
-		await postCard(bridge, "flag", "Old question");
-		await postCard(bridge, "flag", "Still open");
+		await postCard(bridge, "flag", "Old question", undefined, ["arnab"]);
+		await postCard(bridge, "flag", "Still open", undefined, ["arnab"]);
 		const both = await arnab.waitFor(
 			(m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.filter((mark) => mark.kind === "flag").length === 2,
 		);
@@ -429,7 +436,7 @@ test("cleared marks expire after 24 hours while open marks never do", async () =
 		const hour = 60 * 60 * 1000;
 		const now = Date.now();
 		assert.equal(fx.hub.store.marksFor(KEY, "arnab", now + 23 * hour).length, 2, "still visible just before 24h");
-		assert.deepEqual(fx.hub.store.pruneCleared(now + 23 * hour), []);
+		assert.deepEqual(fx.hub.store.pruneCleared(USERS, now + 23 * hour), []);
 
 		// Expiry hides the cleared mark everywhere, even before the physical prune runs.
 		assert.deepEqual(fx.hub.store.marksFor(KEY, "arnab", now + 25 * hour).map((mark) => mark.title), ["Still open"]);
@@ -440,7 +447,7 @@ test("cleared marks expire after 24 hours while open marks never do", async () =
 		const after = (await refreshed) as Extract<HubToBrowser, { type: "marks" }>;
 		assert.deepEqual(after.marks.map((mark) => mark.title), ["Still open"]);
 		assert.equal(fx.hub.store.getMark(old.id), undefined);
-		assert.deepEqual(fx.hub.store.pruneCleared(now + 400 * 24 * hour), []);
+		assert.deepEqual(fx.hub.store.pruneCleared(USERS, now + 400 * 24 * hour), []);
 		assert.equal(fx.hub.store.marksFor(KEY, "arnab", now + 400 * 24 * hour).length, 1);
 		bridge.close();
 		arnab.close();
@@ -465,7 +472,7 @@ test("replying to a normal message quotes it cut at a word boundary, and clears 
 		assert.ok(title.length <= 120 && title.endsWith("…"), title);
 		assert.ok(long.startsWith(title.slice(0, -1)));
 		assert.equal(long[title.length - 1], " ", "cut at a word boundary");
-		assert.equal(fx.hub.store.flagSummary(KEY).flags, 0);
+		assert.equal(fx.hub.store.flagSummary(KEY, "arnab").flags, 0);
 
 		// A short message is quoted whole.
 		bridge.send({ type: "message", role: "assistant", text: "Short answer." } satisfies BridgeToHub);
@@ -554,25 +561,36 @@ test("agents post validated review requests and highlights as marked cards, and 
 		assert.equal(flag.by, "agent");
 		assert.deepEqual(flag.to, ["johnny"]);
 		assert.equal(flag.messageId, card.message.id);
-		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.flags === 1);
+		// It is addressed to Johnny: it counts for him and not for Arnab, who still sees it on the board.
+		assert.equal(flag.forYou, false);
+		assert.equal(fx.hub.store.flagSummary(KEY, "arnab").flags, 0);
+		assert.equal(fx.hub.store.flagSummary(KEY, "johnny").flags, 1);
+		assert.equal(fx.hub.store.marksFor(KEY, "johnny").find((mark) => mark.kind === "flag")?.forYou, true);
 
-		// A highlight addressed to "all" (or with no list) is for everyone.
+		// A highlight addressed to "all" is for everyone (and "all" wins over named ids).
 		assert.equal((await call({ kind: "highlight", title: "Best run", to: ["all"] })).ok, true);
-		assert.equal((await call({ kind: "highlight", title: "Second best" })).ok, true);
-		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.highlights === 2);
+		assert.equal((await call({ kind: "highlight", title: "Second best", to: ["arnab", "ALL"] })).ok, true);
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.highlights === 2 && agentOf(m)?.flags === 0);
 		const everyone = fx.hub.store.marksFor(KEY, "arnab").filter((mark) => mark.kind === "highlight");
-		assert.ok(everyone.every((mark) => mark.to === undefined));
+		assert.ok(everyone.every((mark) => mark.to?.join() === "all"));
 
 		// Mistakes come back as readable errors and post nothing.
 		const before = fx.hub.store.marksFor(KEY, "arnab").length;
 		const unknown = await call({ kind: "flag", title: "x", to: ["jhonny"] });
 		assert.equal(unknown.ok, false);
 		assert.match(unknown.error ?? "", /unknown user id "jhonny"; valid ids: arnab, johnny/);
-		assert.equal((await call({ kind: "flag", title: "   " })).ok, false);
-		assert.match((await call({ kind: "flag", title: "t".repeat(101) })).error ?? "", /1 to 100 characters/);
+		assert.equal((await call({ kind: "flag", title: "   ", to: ["all"] })).ok, false);
+		assert.match((await call({ kind: "flag", title: "t".repeat(101), to: ["all"] })).error ?? "", /1 to 100 characters/);
+		// With more than one user, an addressee is required.
+		for (const kind of ["flag", "highlight"]) {
+			const missing = await call({ kind, title: "who is this for?" });
+			assert.equal(missing.ok, false);
+			assert.match(missing.error ?? "", /to is required: .*valid ids: arnab, johnny \(or \["all"\]\)/);
+		}
+		assert.match((await call({ kind: "flag", title: "x", to: [] })).error ?? "", /must not be empty/);
 		assert.equal((await call({ kind: "flag", title: "x", to: [1] })).ok, false);
-		assert.equal((await call({ kind: "bookmark", title: "x" })).ok, false);
-		assert.equal((await call({ kind: "flag", title: "x", details: "d".repeat(20_001) })).ok, false);
+		assert.equal((await call({ kind: "bookmark", title: "x", to: ["all"] })).ok, false);
+		assert.equal((await call({ kind: "flag", title: "x", to: ["all"], details: "d".repeat(20_001) })).ok, false);
 		assert.equal(fx.hub.store.marksFor(KEY, "arnab").length, before);
 
 		// The roster.
@@ -590,11 +608,135 @@ test("a session that is not in the registry cannot post cards, and is told why",
 	const fx = await fixture();
 	try {
 		const bridge = await openBridge(fx, "01a3aaaa-0000-7000-8000-000000000009");
-		bridge.send({ type: "flag", requestId: "r", kind: "flag", title: "hello" } satisfies BridgeToHub);
+		bridge.send({ type: "flag", requestId: "r", kind: "flag", title: "hello", to: ["all"] } satisfies BridgeToHub);
 		const result = await bridge.waitFor((m): m is Extract<HubToBridge, { type: "flagResult" }> => m.type === "flagResult");
 		assert.equal(result.ok, false);
 		assert.match(result.error ?? "", /team_register/);
 		assert.deepEqual(fx.hub.store.knownAgents()["01a3aaaa-0000-7000-8000-000000000009"], undefined);
+		bridge.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("clearing is per person; a reply answers a review for everyone; keepMark answers nothing", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const johnny = await openBrowser(fx, (await login(fx, "johnny")).cookie ?? "");
+		const bridge = await openBridge(fx);
+		for (const browser of [arnab, johnny]) {
+			browser.send({ type: "open", agentKey: KEY });
+			await browser.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
+		}
+		const store = fx.hub.store;
+		const view = (user: string, title: string) => store.marksFor(KEY, user).find((mark) => mark.title === title);
+		const counts = (user: string) => store.flagSummary(KEY, user);
+
+		await postCard(bridge, "flag", "Shared question", undefined, ["all"]);
+		await postCard(bridge, "highlight", "Shared result", undefined, ["all"]);
+		await postCard(bridge, "flag", "Only Johnny", undefined, ["johnny"]);
+		assert.deepEqual([counts("arnab").flags, counts("arnab").highlights], [1, 1]);
+		assert.deepEqual([counts("johnny").flags, counts("johnny").highlights], [2, 1]);
+
+		// Arnab dismisses both shared items: they close for him only.
+		arnab.send({ type: "clearMark", markId: view("arnab", "Shared question")?.id ?? "" });
+		arnab.send({ type: "clearMark", markId: view("arnab", "Shared result")?.id ?? "" });
+		await arnab.waitFor(
+			(m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((mark) => mark.title === "Shared result" && mark.state === "cleared"),
+		);
+		assert.equal(counts("arnab").flags + counts("arnab").highlights, 0);
+		assert.equal(view("arnab", "Shared question")?.state, "cleared");
+		assert.equal(view("arnab", "Shared question")?.clearedBy, "arnab");
+		assert.equal(view("arnab", "Shared question")?.answered, undefined);
+		assert.equal(view("johnny", "Shared question")?.state, "set", "Johnny's copy is untouched");
+		assert.deepEqual([counts("johnny").flags, counts("johnny").highlights], [2, 1]);
+		// Clearing twice is a no-op, and nobody can clear a bookmark that is not theirs.
+		assert.equal(store.clearMark(view("arnab", "Shared question")?.id ?? "", "arnab"), undefined);
+
+		// Johnny replies to the shared review: it is answered for everyone, including Arnab (already cleared)
+		// and Johnny's own Only-Johnny review is a different item and stays open.
+		const shared = view("johnny", "Shared question") as Mark;
+		johnny.send({ type: "send", agentKey: KEY, text: "Yes, go ahead", replyToMessageId: shared.messageId });
+		await bridge.waitFor((m): m is Extract<HubToBridge, { type: "prompt" }> => m.type === "prompt" && m.text === "Yes, go ahead");
+		await johnny.waitFor(
+			(m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((mark) => mark.title === "Shared question" && mark.answered === true),
+		);
+		const answered = view("johnny", "Shared question");
+		assert.equal(answered?.state, "cleared");
+		assert.equal(answered?.answered, true);
+		assert.equal(answered?.clearedBy, "johnny");
+		assert.equal(view("johnny", "Only Johnny")?.state, "set");
+
+		// A second review, answered by Johnny while Arnab never looked: it closes for Arnab too.
+		await postCard(bridge, "flag", "Pending for both", undefined, ["all"]);
+		assert.equal(counts("arnab").flags, 1);
+		const pending = view("johnny", "Pending for both") as Mark;
+		johnny.send({ type: "send", agentKey: KEY, text: "Looks fine", replyToMessageId: pending.messageId });
+		await arnab.waitFor(
+			(m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((mark) => mark.title === "Pending for both" && mark.answered === true),
+		);
+		assert.equal(counts("arnab").flags, 0);
+		const forArnab = view("arnab", "Pending for both");
+		assert.deepEqual([forArnab?.state, forArnab?.answered, forArnab?.clearedBy], ["cleared", true, "johnny"]);
+
+		// keepMark replies leave the review open.
+		await postCard(bridge, "flag", "Still thinking", undefined, ["all"]);
+		const thinking = view("arnab", "Still thinking") as Mark;
+		arnab.send({ type: "send", agentKey: KEY, text: "Let me check", replyToMessageId: thinking.messageId, keepMark: true });
+		await bridge.waitFor((m): m is Extract<HubToBridge, { type: "prompt" }> => m.type === "prompt" && m.text === "Let me check");
+		assert.equal(view("arnab", "Still thinking")?.state, "set");
+		assert.equal(view("johnny", "Still thinking")?.state, "set");
+		bridge.close();
+		arnab.close();
+		johnny.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("each person's cleared items expire after 24h for them alone, and a mark is deleted once every addressee has let it go", async () => {
+	const fx = await fixture();
+	try {
+		const bridge = await openBridge(fx);
+		await postCard(bridge, "highlight", "Shared result", undefined, ["all"]);
+		const store = fx.hub.store;
+		const id = store.marksFor(KEY, "arnab")[0]?.id ?? "";
+		const hour = 60 * 60 * 1000;
+		const t0 = Date.now();
+
+		store.clearMark(id, "arnab");
+		assert.equal(store.marksFor(KEY, "arnab", t0 + 23 * hour).length, 1, "still on Arnab's Cleared tab");
+		assert.equal(store.marksFor(KEY, "arnab", t0 + 25 * hour).length, 0, "gone for Arnab after 24h");
+		assert.equal(store.marksFor(KEY, "johnny", t0 + 25 * hour).length, 1, "still open for Johnny, however long");
+		assert.deepEqual(store.pruneCleared(USERS, t0 + 400 * 24 * hour), [], "not deleted while Johnny has not dismissed it");
+
+		store.clearMark(id, "johnny");
+		assert.deepEqual(store.pruneCleared(USERS, t0 + 23 * hour), [], "not deleted while someone is within retention");
+		assert.deepEqual(store.pruneCleared(USERS, t0 + 25 * hour), [KEY]);
+		assert.equal(store.getMark(id), undefined);
+
+		// A mark addressed to a user who was later removed does not live forever.
+		await postCard(bridge, "highlight", "Gone user", undefined, ["johnny"]);
+		const orphan = store.marksFor(KEY, "johnny").find((mark) => mark.title === "Gone user")?.id ?? "";
+		assert.deepEqual(store.pruneCleared(["arnab"], Date.now()), [KEY]);
+		assert.equal(store.getMark(orphan), undefined);
+		bridge.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("with a single user, the addressee may be omitted and defaults to them", async () => {
+	const fx = await fixture();
+	try {
+		const current = (fx.hub as any).options.config as WebUiConfig;
+		await fx.hub.reloadConfig({ ...current, users: { arnab: current.users.arnab as WebUiConfig["users"][string] } });
+		const bridge = await openBridge(fx);
+		bridge.send({ type: "flag", requestId: "solo-1", kind: "flag", title: "No addressee needed" } satisfies BridgeToHub);
+		const result = await bridge.waitFor((m): m is Extract<HubToBridge, { type: "flagResult" }> => m.type === "flagResult");
+		assert.equal(result.ok, true, result.error);
+		assert.deepEqual(fx.hub.store.marksFor(KEY, "arnab")[0]?.to, ["arnab"]);
 		bridge.close();
 	} finally {
 		await fx.cleanup();

@@ -181,7 +181,7 @@ export class Hub {
 
 	async start(): Promise<void> {
 		await this.store.load();
-		this.store.pruneCleared();
+		this.store.pruneCleared(Object.keys(this.options.config.users));
 		await this.sessions.load();
 		await this.refreshRegistry();
 		await this.pruneStaleAgents();
@@ -263,7 +263,7 @@ export class Hub {
 
 	/** Drops cleared marks past their retention and refreshes any board that was showing them. */
 	pruneCleared(now = Date.now()): void {
-		for (const key of this.store.pruneCleared(now)) this.broadcastMarks(key);
+		for (const key of this.store.pruneCleared(Object.keys(this.options.config.users), now)) this.broadcastMarks(key);
 	}
 
 	/**
@@ -528,7 +528,7 @@ export class Hub {
 		const cwd = live?.cwd ?? reg?.cwd ?? known?.cwd;
 		const name = reg?.name ?? known?.name ?? (cwd ? basename(cwd) : key.slice(0, 8));
 		const state: AgentState = live ? (live.status.busy ? "busy" : "idle") : "offline";
-		const flags = this.store.flagSummary(key);
+		const flags = this.store.flagSummary(key, user);
 		const lastMessageAt = await this.store.lastMessageAt(key);
 		const alias = this.store.alias(key);
 		const status = live?.status;
@@ -794,28 +794,37 @@ export class Hub {
 			title,
 			preview: previewOf(stored.text),
 			by: "agent",
-			...(recipients.ids.length ? { to: recipients.ids } : {}),
+			to: recipients.ids,
 		});
 		this.broadcastMarks(key);
 		return { ok: true };
 	}
 
-	/** Accepts user ids (with or without @, any case) or "all"; an empty list means everyone. */
+	/**
+	 * Accepts user ids (with or without @, any case) or "all". `to` may be omitted only
+	 * when there is a single user, who is then the addressee. Returns the normalised
+	 * list: either ["all"] or specific ids.
+	 */
 	private resolveRecipients(to: unknown): { ids: string[] } | { error: string } {
-		if (to === undefined || to === null) return { ids: [] };
 		const known = Object.keys(this.options.config.users);
+		const valid = `valid ids: ${known.join(", ")} (or ["all"])`;
+		if (to === undefined || to === null) {
+			if (known.length === 1) return { ids: known };
+			return { error: `to is required: name who this is for with user ids, or ["all"] for everyone; ${valid}` };
+		}
 		const list = typeof to === "string" ? [to] : to;
-		if (!Array.isArray(list) || list.some((entry) => typeof entry !== "string")) return { error: "to must be a list of user ids, or all" };
+		if (!Array.isArray(list) || list.some((entry) => typeof entry !== "string")) return { error: `to must be a list of user ids, or ["all"]; ${valid}` };
+		if (list.length === 0) return { error: `to must not be empty: name who this is for, or ["all"]; ${valid}` };
 		const ids = new Set<string>();
 		const unknown: string[] = [];
 		for (const raw of list as string[]) {
 			const name = raw.trim().replace(/^@/, "");
-			if (name.toLowerCase() === "all") return { ids: [] };
+			if (name.toLowerCase() === "all") return { ids: ["all"] };
 			const id = known.find((candidate) => candidate.toLowerCase() === name.toLowerCase());
 			if (id) ids.add(id);
 			else unknown.push(raw.slice(0, 40));
 		}
-		if (unknown.length > 0) return { error: `unknown user id ${unknown.map((u) => `"${u}"`).join(", ")}; valid ids: ${known.join(", ")} (or "all")` };
+		if (unknown.length > 0) return { error: `unknown user id ${unknown.map((u) => `"${u}"`).join(", ")}; ${valid}` };
 		return { ids: [...ids] };
 	}
 
@@ -896,15 +905,8 @@ export class Hub {
 					if (target) {
 						const mark = this.store.marksFor(key, user.id).find((m) => m.messageId === target.id && m.state === "set" && m.kind !== "bookmark");
 						replyTo = { messageId: target.id, title: mark?.title ? excerpt(mark.title) : replyExcerpt(target.text) };
-						if (!message.keepMark) {
-							let cleared = false;
-							for (const mark of this.store.marksFor(key, user.id)) {
-								if (mark.messageId === target.id && mark.kind === "flag" && mark.state === "set") {
-									cleared = Boolean(this.store.clearMark(mark.id, user.id)) || cleared;
-								}
-							}
-							if (cleared) this.broadcastMarks(key);
-						}
+						// A reply answers the review for everyone; "Reviewed" is the personal dismissal.
+						if (!message.keepMark && this.store.answerFlags(key, target.id, user.id).length > 0) this.broadcastMarks(key);
 					}
 				}
 				const author: MessageAuthor = { id: user.id, name: user.displayName, origin: "web" };
