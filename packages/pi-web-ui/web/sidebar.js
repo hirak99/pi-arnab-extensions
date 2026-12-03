@@ -18,6 +18,7 @@ function secondLine(a) {
 	if (a.flags > 0) return { cls: "flag", text: `⚑ ${a.flagTitle || "Needs review"}` };
 	if (a.state === "offline") return { text: "offline" };
 	if (a.state === "busy") return { text: a.activity || "working…" };
+	if (a.state === "waiting") return { text: `waiting on ${a.subagents} subagent${a.subagents === 1 ? "" : "s"}` };
 	if (a.unread > 0) return { text: `${a.unread} new${a.lastMessageAt ? ` · ${dur(a.lastMessageAt)} ago` : ""}` };
 	return { text: a.idleSince ? `idle ${dur(a.idleSince)}` : "idle" };
 }

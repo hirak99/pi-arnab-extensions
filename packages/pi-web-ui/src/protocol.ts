@@ -111,7 +111,12 @@ export interface Mark {
 
 // ─── Agents ──────────────────────────────────────────────────────────────────
 
-export type AgentState = "busy" | "idle" | "offline";
+/**
+ * busy:    the agent's own turn is running (with or without subagents).
+ * waiting: its own turn is idle but subagents are running, so tokens are still being used.
+ * idle:    nothing is using tokens (background jobs and watchers are plain processes).
+ */
+export type AgentState = "busy" | "waiting" | "idle" | "offline";
 
 /** Live status reported by the bridge (all optional; merged by the hub). */
 export interface AgentStatus {

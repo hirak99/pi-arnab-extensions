@@ -64,7 +64,7 @@ export function renderComposer() {
 	const busy = agent?.state === "busy";
 	$("stop").dataset.busy = String(busy);
 	$("stop").setAttribute("aria-disabled", String(!busy));
-	$("stop").title = off ? "Agent is offline" : busy ? "Interrupt the agent (or type /stop)" : "Nothing to stop (or type /stop)";
+	$("stop").title = off ? "Agent is offline" : busy ? "Interrupt the agent (or type /stop)" : agent?.state === "waiting" ? "Nothing to stop: only subagents are running (or type /stop)" : "Nothing to stop (or type /stop)";
 	input.placeholder = !agent ? "Select an agent to start chatting…" : off ? "Agent is offline — messages can't be delivered until it reconnects." : "Message the agent…";
 	renderQuote();
 }

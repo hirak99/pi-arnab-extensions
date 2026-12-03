@@ -1,6 +1,7 @@
 :root {
   --bg:#0f1218; --panel:#161b24; --panel2:#1c2230; --line:#262e3d; --text:#e6e9ef; --muted:#8b95a7;
   --accent:#6ea8fe; --accent-bg:#1d3557; --ok:#4ade80; --busy:#fbbf24; --off:#5b6475; --err:#f87171;
+  --waiting:var(--busy); --ring:rgba(251,191,36,.45);
   --flag:#fb923c; --flag-bg:#3a2412; --star:#facc15; --star-bg:#33300f; --mark:#c084fc;
   --user-a:#2b3a55; --user-b:#3b2f4d; --user-c:#27423a; --user-d:#4a3a2a; --code:#0b0e14;
 }
@@ -61,6 +62,9 @@ aside { background:var(--panel); border-right:1px solid var(--line); overflow:au
 .dot { width:10px; height:10px; border-radius:50%; margin-top:6px; background:var(--off); }
 .dot.idle { background:var(--ok); }
 .dot.busy { background:var(--busy); animation:pulse 1.6s infinite; }
+/* Waiting on subagents: the main agent is idle but tokens are still being spent. A hollow ring, so it differs from "working" by shape and not only by hue. */
+.dot.waiting { background:transparent; border:2px solid var(--waiting); animation:ring 2.6s infinite; }
+@keyframes ring { 0%,100%{box-shadow:0 0 0 0 var(--ring);} 50%{box-shadow:0 0 0 5px rgba(251,191,36,0);} }
 @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(251,191,36,.55);} 70%{box-shadow:0 0 0 7px rgba(251,191,36,0);} 100%{box-shadow:0 0 0 0 rgba(251,191,36,0);} }
 .alias { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .alias.unread { font-weight:800; }
@@ -89,6 +93,7 @@ main { display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto auto; 
 .status:empty { display:none; }
 .pill { display:inline-flex; align-items:center; gap:6px; padding:2px 10px; border-radius:999px; background:var(--panel); border:1px solid var(--line); color:var(--muted); }
 .pill.idle { color:var(--ok); border-color:#1f5a37; }
+.pill.waiting { color:var(--waiting); border-color:#6b5512; }
 .pill.busy { color:var(--busy); border-color:#6b5512; }
 .bar { width:80px; height:6px; border-radius:3px; background:var(--line); overflow:hidden; display:inline-block; }
 .bar i { display:block; height:100%; background:var(--accent); }

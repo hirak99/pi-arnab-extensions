@@ -121,6 +121,11 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   and the tab-title count keep working, and the section header shows the
   open-review count. Talking to a muted agent does not unmute it. It is stored
   per person on the hub.
+- **State dot**: grey is offline; green is idle and spending no tokens; amber
+  pulsing is the agent's own turn running (with or without subagents); a hollow
+  amber ring is an idle agent waiting on running subagents, whose tokens are
+  still being spent. Background jobs and watchers are plain processes and do
+  not change the dot. The colours are CSS variables at the top of `styles.css`.
 - **Status bar**: idle/busy and current tool, running jobs, watchers and
   subagents, model and thinking level, context usage.
 - **Phones**: scrolling the chat down folds the header, status bar and tabs away

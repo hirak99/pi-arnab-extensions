@@ -527,7 +527,7 @@ export class Hub {
 		const live = reg ? this.live.get(key) : undefined;
 		const cwd = live?.cwd ?? reg?.cwd ?? known?.cwd;
 		const name = reg?.name ?? known?.name ?? (cwd ? basename(cwd) : key.slice(0, 8));
-		const state: AgentState = live ? (live.status.busy ? "busy" : "idle") : "offline";
+		const state: AgentState = live ? (live.status.busy ? "busy" : (live.status.subagents ?? 0) > 0 ? "waiting" : "idle") : "offline";
 		const flags = this.store.flagSummary(key, user);
 		const muted = this.store.isMuted(user, key);
 		const lastMessageAt = await this.store.lastMessageAt(key);

@@ -24,7 +24,7 @@ function renderChatHeader() {
 		? `<h1>${esc(agentLabel(a))} <span class="pencil" id="rename" title="Rename (alias only)">✎</span>` +
 			`<span class="pencil mutebtn${a.muted ? " on" : ""}" id="mutebtn" title="${a.muted ? "Unmute (unread dots are silenced)" : "Mute unread dots for this agent"}">🔕</span></h1>` +
 			// The slim line shown while the bars are folded away on phones: state, and open reviews.
-			`<span class="sline"><span class="dot ${esc(a.state)}"></span>${esc(a.state === "busy" ? `working${a.activity ? ` · ${a.activity}` : ""}` : a.state)}${a.flags > 0 ? ` · ⚑ ${a.flags}` : ""}</span>` +
+			`<span class="sline"><span class="dot ${esc(a.state)}"></span>${esc(a.state === "busy" ? `working${a.activity ? ` · ${a.activity}` : ""}` : a.state === "waiting" ? `waiting on ${a.subagents} subagent${a.subagents === 1 ? "" : "s"}` : a.state)}${a.flags > 0 ? ` · ⚑ ${a.flags}` : ""}</span>` +
 			`<span class="orig">${esc(a.name)}</span>` +
 			a.teams.map((t) => `<span class="tag">${esc(t)}</span>`).join("")
 		: '<h1 class="orig">No agent selected</h1>';
@@ -35,6 +35,7 @@ function renderStatus() {
 	const pills = [];
 	if (a) {
 		if (a.state === "busy") pills.push(`<span class="pill busy">● Working${a.activity ? ` · ${esc(a.activity)}` : ""}</span>`);
+		else if (a.state === "waiting") pills.push(`<span class="pill waiting">◌ Waiting on ${a.subagents} subagent${a.subagents === 1 ? "" : "s"}</span>`);
 		else if (a.state === "idle") pills.push(`<span class="pill idle">● Idle${a.idleSince ? ` · ${esc(dur(a.idleSince))}` : ""}</span>`);
 		else pills.push('<span class="pill">● Offline</span>');
 		if (a.jobs > 0) pills.push(`<span class="pill">🧵 ${a.jobs} job${a.jobs === 1 ? "" : "s"}</span>`);

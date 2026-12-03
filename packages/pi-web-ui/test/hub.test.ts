@@ -792,3 +792,38 @@ test("muting is per person, silences unread only, and survives talking to the ag
 		await fx.cleanup();
 	}
 });
+
+test("an agent whose own turn is idle but has running subagents is waiting, not idle", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const bridge = await openBridge(fx);
+		const stateIs = (state: string, subagents: number) => (m: HubToBrowser): m is Extract<HubToBrowser, { type: "agents" }> =>
+			agentsMsg(m) && agentOf(m)?.state === state && agentOf(m)?.subagents === subagents;
+		const status = (busy: boolean, subagents: number) => bridge.send({ type: "status", status: { busy, subagents } } satisfies BridgeToHub);
+
+		status(false, 0);
+		await arnab.waitFor(stateIs("idle", 0));
+		// Subagents running while the main turn is idle: tokens are still being spent.
+		status(false, 2);
+		await arnab.waitFor(stateIs("waiting", 2));
+		// Working itself wins, with or without subagents.
+		status(true, 2);
+		await arnab.waitFor(stateIs("busy", 2));
+		status(true, 0);
+		await arnab.waitFor(stateIs("busy", 0));
+		// The last subagent finishing after the turn ends returns it to idle.
+		status(false, 1);
+		await arnab.waitFor(stateIs("waiting", 1));
+		status(false, 0);
+		await arnab.waitFor(stateIs("idle", 0));
+		// Going offline is still offline, whatever the last status said.
+		status(false, 3);
+		await arnab.waitFor(stateIs("waiting", 3));
+		bridge.close();
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.state === "offline");
+		arnab.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
