@@ -244,6 +244,12 @@ export function initFeed() {
 		checkOlder();
 		scheduleRead();
 	});
+	// A shrinking feed (the on-screen keyboard opening) must keep the newest message in view.
+	if (typeof ResizeObserver === "function") {
+		new ResizeObserver(() => {
+			if (stick && feed.offsetParent !== null) feed.scrollTop = feed.scrollHeight;
+		}).observe(feed);
+	}
 	// Images change heights after render: re-fold and keep glued to the bottom.
 	feed.addEventListener("load", () => {
 		applyFolding();

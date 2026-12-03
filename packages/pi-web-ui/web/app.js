@@ -5,6 +5,7 @@ import { initSidebar, renderSidebar } from "./sidebar.js";
 import { initFeed, renderFeed, resetRead } from "./feed.js";
 import { initBoard, renderBoard, renderTabs } from "./board.js";
 import { initComposer, renderComposer } from "./composer.js";
+import { initViewport } from "./viewport.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -230,6 +231,7 @@ function wire() {
 	initFeed();
 	initBoard();
 	initComposer();
+	initViewport();
 	on("select", () => {
 		renderAll();
 	});
