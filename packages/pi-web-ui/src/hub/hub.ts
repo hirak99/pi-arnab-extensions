@@ -12,7 +12,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
 import type { WebUiConfig, WebUiPaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
-import { PROTOCOL_VERSION, excerpt, parseTags } from "../protocol.ts";
+import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, excerpt, parseTags } from "../protocol.ts";
 import type {
 	AgentState,
 	AgentStatus,
@@ -742,6 +742,18 @@ export class Hub {
 				await this.appendAndBroadcast(key, { role: "tool", text: message.label.slice(0, 300) });
 				return undefined;
 			}
+			case "listUsers": {
+				if (typeof message.requestId !== "string") return undefined;
+				const users = Object.entries(this.options.config.users).map(([id, entry]) => ({ id, displayName: entry.displayName }));
+				this.send(ws, { type: "usersResult", requestId: message.requestId, users });
+				return undefined;
+			}
+			case "flag": {
+				if (typeof message.requestId !== "string") return undefined;
+				const result = await this.postMarkedCard(key, message);
+				this.send(ws, { type: "flagResult", requestId: message.requestId, ...result });
+				return undefined;
+			}
 			case "image": {
 				if (!(await this.recordable(key))) return undefined;
 				if (typeof message.dataBase64 !== "string") return undefined;
@@ -763,6 +775,62 @@ export class Hub {
 			default:
 				return undefined;
 		}
+	}
+
+	/**
+	 * Validates a review request or highlight from an agent and posts it as a
+	 * marked card. Errors are written for the agent to read and correct.
+	 */
+	private async postMarkedCard(
+		key: string,
+		request: Extract<BridgeToHub, { type: "flag" }>,
+	): Promise<{ ok: true } | { ok: false; error: string }> {
+		const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
+		if (request.kind !== "flag" && request.kind !== "highlight") return fail("kind must be flag or highlight");
+		if (!(await this.recordable(key))) {
+			return fail("This session is not in the team registry, so the web UI cannot show it. Register it with team_register first.");
+		}
+		const title = typeof request.title === "string" ? request.title.replace(/\s+/g, " ").trim() : "";
+		if (!title || title.length > MARK_TITLE_MAX) return fail(`title must be 1 to ${MARK_TITLE_MAX} characters (a short one-line summary)`);
+		if (request.details !== undefined && (typeof request.details !== "string" || request.details.length > MARK_DETAILS_MAX)) {
+			return fail(`details must be text of at most ${MARK_DETAILS_MAX} characters`);
+		}
+		const recipients = this.resolveRecipients(request.to);
+		if ("error" in recipients) return fail(recipients.error);
+
+		const label = request.kind === "flag" ? "[Review Needed]" : "[Highlight]";
+		const details = request.details?.trim();
+		const stored = await this.appendAndBroadcast(key, { role: "assistant", text: `${label} ${title}${details ? `\n${details}` : ""}` });
+		this.store.addMark({
+			agentKey: key,
+			messageId: stored.id,
+			kind: request.kind,
+			title,
+			preview: previewOf(stored.text),
+			by: "agent",
+			...(recipients.ids.length ? { to: recipients.ids } : {}),
+		});
+		this.broadcastMarks(key);
+		return { ok: true };
+	}
+
+	/** Accepts user ids (with or without @, any case) or "all"; an empty list means everyone. */
+	private resolveRecipients(to: unknown): { ids: string[] } | { error: string } {
+		if (to === undefined || to === null) return { ids: [] };
+		const known = Object.keys(this.options.config.users);
+		const list = typeof to === "string" ? [to] : to;
+		if (!Array.isArray(list) || list.some((entry) => typeof entry !== "string")) return { error: "to must be a list of user ids, or all" };
+		const ids = new Set<string>();
+		const unknown: string[] = [];
+		for (const raw of list as string[]) {
+			const name = raw.trim().replace(/^@/, "");
+			if (name.toLowerCase() === "all") return { ids: [] };
+			const id = known.find((candidate) => candidate.toLowerCase() === name.toLowerCase());
+			if (id) ids.add(id);
+			else unknown.push(raw.slice(0, 40));
+		}
+		if (unknown.length > 0) return { error: `unknown user id ${unknown.map((u) => `"${u}"`).join(", ")}; valid ids: ${known.join(", ")} (or "all")` };
+		return { ids: [...ids] };
 	}
 
 	/** Content is stored only for registered agents; an unregistered session may have just registered. */

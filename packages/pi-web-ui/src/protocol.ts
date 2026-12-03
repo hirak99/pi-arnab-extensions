@@ -67,8 +67,8 @@ export interface ChatMessage {
 // ─── Marks (flags, highlights, bookmarks) ────────────────────────────────────
 
 /**
- * flag:      agent wrote `[Review Needed] title`; needs the human's attention.
- * highlight: agent wrote `[Highlight] title`; a result worth keeping visible.
+ * flag:      the agent asked for a review (web_request_review); needs the human's attention.
+ * highlight: the agent highlighted a result (web_highlight); worth keeping visible.
  * bookmark:  a human marked any message; private to that user.
  */
 export type MarkKind = "flag" | "highlight" | "bookmark";
@@ -85,6 +85,8 @@ export interface Mark {
 	by: string;
 	/** Owner of a bookmark; undefined for shared marks. */
 	owner?: string;
+	/** Web user ids a flag or highlight is for; undefined means everyone. */
+	to?: string[];
 	at: string;
 	state: "set" | "cleared";
 	clearedBy?: string;
@@ -152,6 +154,10 @@ export type BridgeToHub =
 	| { type: "status"; status: AgentStatus }
 	| { type: "message"; role: "user" | "assistant" | "note"; text: string; author?: MessageAuthor }
 	| { type: "tool"; label: string }
+	/** web_request_review / web_highlight: post a card and mark it. Answered by `flagResult`. */
+	| { type: "flag"; requestId: string; kind: "flag" | "highlight"; title: string; details?: string; to?: string[] }
+	/** web_list_users. Answered by `usersResult`. */
+	| { type: "listUsers"; requestId: string }
 	| {
 			type: "image";
 			mediaType: string;
@@ -169,7 +175,17 @@ export interface PromptFromWeb {
 	replyTo?: { title: string };
 }
 
-export type HubToBridge = PromptFromWeb | { type: "welcome"; protocol: number } | { type: "error"; message: string };
+export type HubToBridge =
+	| PromptFromWeb
+	| { type: "welcome"; protocol: number }
+	| { type: "error"; message: string }
+	| { type: "flagResult"; requestId: string; ok: boolean; error?: string }
+	| { type: "usersResult"; requestId: string; users: Array<{ id: string; displayName: string }> };
+
+/** Longest title accepted for a flag or highlight; titles appear in `[Re: …]` quotes. */
+export const MARK_TITLE_MAX = 100;
+/** Longest details body accepted for a flag or highlight. */
+export const MARK_DETAILS_MAX = 20_000;
 
 // ─── Browser <-> hub ─────────────────────────────────────────────────────────
 

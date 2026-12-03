@@ -515,3 +515,78 @@ test("reloading the config applies user changes live and signs out removed or re
 		await fx.cleanup();
 	}
 });
+
+test("agents post validated review requests and highlights as marked cards, and can list users", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx)).cookie ?? "");
+		const bridge = await openBridge(fx);
+		arnab.send({ type: "open", agentKey: KEY });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
+		let n = 0;
+		const call = async (frame: Record<string, unknown>) => {
+			const requestId = `req-${++n}`;
+			bridge.send({ type: "flag", requestId, ...frame } as BridgeToHub);
+			return bridge.waitFor((m): m is Extract<HubToBridge, { type: "flagResult" }> => m.type === "flagResult" && m.requestId === requestId);
+		};
+
+		// A review request becomes a flagged card; ids are normalised (@, case) and stored.
+		const ok = await call({ kind: "flag", title: "  Approve   Vast AI\nspend ", details: "Spend is $412.", to: ["@Johnny"] });
+		assert.deepEqual(ok, { type: "flagResult", requestId: "req-1", ok: true });
+		const card = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.text.startsWith("[Review Needed]"));
+		assert.equal(card.message.role, "assistant");
+		assert.equal(card.message.text, "[Review Needed] Approve Vast AI spend\nSpend is $412.");
+		const flagged = await arnab.waitFor(
+			(m): m is Extract<HubToBrowser, { type: "marks" }> => m.type === "marks" && m.marks.some((mark) => mark.kind === "flag"),
+		);
+		const flag = flagged.marks.find((mark) => mark.kind === "flag") as Mark;
+		assert.equal(flag.title, "Approve Vast AI spend");
+		assert.equal(flag.by, "agent");
+		assert.deepEqual(flag.to, ["johnny"]);
+		assert.equal(flag.messageId, card.message.id);
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.flags === 1);
+
+		// A highlight addressed to "all" (or with no list) is for everyone.
+		assert.equal((await call({ kind: "highlight", title: "Best run", to: ["all"] })).ok, true);
+		assert.equal((await call({ kind: "highlight", title: "Second best" })).ok, true);
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.highlights === 2);
+		const everyone = fx.hub.store.marksFor(KEY, "arnab").filter((mark) => mark.kind === "highlight");
+		assert.ok(everyone.every((mark) => mark.to === undefined));
+
+		// Mistakes come back as readable errors and post nothing.
+		const before = fx.hub.store.marksFor(KEY, "arnab").length;
+		const unknown = await call({ kind: "flag", title: "x", to: ["jhonny"] });
+		assert.equal(unknown.ok, false);
+		assert.match(unknown.error ?? "", /unknown user id "jhonny"; valid ids: arnab, johnny/);
+		assert.equal((await call({ kind: "flag", title: "   " })).ok, false);
+		assert.match((await call({ kind: "flag", title: "t".repeat(101) })).error ?? "", /1 to 100 characters/);
+		assert.equal((await call({ kind: "flag", title: "x", to: [1] })).ok, false);
+		assert.equal((await call({ kind: "bookmark", title: "x" })).ok, false);
+		assert.equal((await call({ kind: "flag", title: "x", details: "d".repeat(20_001) })).ok, false);
+		assert.equal(fx.hub.store.marksFor(KEY, "arnab").length, before);
+
+		// The roster.
+		bridge.send({ type: "listUsers", requestId: "users-1" } satisfies BridgeToHub);
+		const users = await bridge.waitFor((m): m is Extract<HubToBridge, { type: "usersResult" }> => m.type === "usersResult");
+		assert.deepEqual(users.users, [{ id: "arnab", displayName: "Arnab" }, { id: "johnny", displayName: "Johnny" }]);
+		bridge.close();
+		arnab.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("a session that is not in the registry cannot post cards, and is told why", async () => {
+	const fx = await fixture();
+	try {
+		const bridge = await openBridge(fx, "01a3aaaa-0000-7000-8000-000000000009");
+		bridge.send({ type: "flag", requestId: "r", kind: "flag", title: "hello" } satisfies BridgeToHub);
+		const result = await bridge.waitFor((m): m is Extract<HubToBridge, { type: "flagResult" }> => m.type === "flagResult");
+		assert.equal(result.ok, false);
+		assert.match(result.error ?? "", /team_register/);
+		assert.deepEqual(fx.hub.store.knownAgents()["01a3aaaa-0000-7000-8000-000000000009"], undefined);
+		bridge.close();
+	} finally {
+		await fx.cleanup();
+	}
+});

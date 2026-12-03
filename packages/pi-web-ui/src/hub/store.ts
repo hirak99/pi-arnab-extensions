@@ -303,6 +303,7 @@ export class HubStore {
 		preview: string;
 		by: string;
 		owner?: string;
+		to?: string[];
 	}): Mark {
 		const existing = this.state.marks.find(
 			(mark) =>
@@ -322,6 +323,7 @@ export class HubStore {
 			preview: input.preview,
 			by: input.by,
 			...(input.owner !== undefined ? { owner: input.owner } : {}),
+			...(input.to?.length ? { to: input.to } : {}),
 			at: new Date().toISOString(),
 			state: "set",
 		};
