@@ -410,7 +410,17 @@ test("the image tool exists only once connected and accepts only real images", a
 test("review, highlight and user-list tools post cards, explain mistakes, and the old text tags do nothing", async () => {
 	await withExtension(async ({ fx, browser, fake, ctx }) => {
 		const names = ["web_send_image", "web_request_review", "web_highlight", "web_list_users"];
-		for (const name of names) assert.ok(fake.tools.get(name), `${name} registered once connected`);
+		for (const name of names) {
+			assert.ok(fake.tools.get(name), `${name} registered once connected`);
+			assert.equal(typeof fake.tools.get(name).renderCall, "function", `${name} has a terminal call renderer`);
+			assert.equal(typeof fake.tools.get(name).renderResult, "function", `${name} has a terminal result renderer`);
+		}
+		// The renderers produce the readable row through Pi's Text component.
+		const theme = { fg: (_color: string, value: string) => value, bold: (value: string) => value };
+		const call = fake.tools.get("web_request_review").renderCall({ title: "Ship it?", to: ["arnab"] }, theme, {});
+		assert.equal(call.render(200).join("\n").trim(), "⚑ Review requested Ship it? → @arnab");
+		const row = fake.tools.get("web_request_review").renderResult({ details: { ok: true } }, { expanded: false, isPartial: false }, theme, { args: { title: "t", details: "Body text" } });
+		assert.match(row.render(200).join("\n"), /✓ posted to the web UI[^\n]*\n\s+Body text/);
 		assert.match(fake.tools.get("web_request_review").description, /\[Re: <title>\]/);
 
 		// Two users are configured, so the addressee is required.

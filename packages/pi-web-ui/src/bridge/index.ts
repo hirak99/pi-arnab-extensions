@@ -4,6 +4,7 @@ import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 import { createControlCommands, isControlMessage, runControlMessage } from "pi-discord-remote/extensions/control-commands.ts";
@@ -13,6 +14,8 @@ import { webUiDir, webUiPaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
 import type { AgentStatus, PromptFromWeb } from "../protocol.ts";
 import { BridgeClient } from "./client.ts";
+import { renderCallText, renderResultText } from "./render.ts";
+import type { Style, WebTool } from "./render.ts";
 import { classifyForeignUserText, customNoteText, formatWebPrompt, toolLabel } from "./format.ts";
 
 const JOB_REQUEST_CHANNEL = "pi-background-jobs:request:v1";
@@ -342,6 +345,26 @@ export default function piWebUi(pi: ExtensionAPI): void {
 
 	// ── agent tools (registered only while connected)
 
+	/** Terminal display for a web tool: a one-line call and a result that shows the card text. */
+	function toolRenderers(tool: WebTool) {
+		const styleFor = (theme: AnyCtx): Style => ({ fg: (color, value) => theme.fg(color, value), bold: (value) => theme.bold(value) });
+		return {
+			renderCall(args: AnyCtx, theme: AnyCtx, context: AnyCtx) {
+				const component = (context?.lastComponent as Text | undefined) ?? new Text("", 0, 0);
+				component.setText(renderCallText(tool, args, styleFor(theme)));
+				return component;
+			},
+			renderResult(result: AnyCtx, options: AnyCtx, theme: AnyCtx, context: AnyCtx) {
+				const component = (context?.lastComponent as Text | undefined) ?? new Text("", 0, 0);
+				const expandHint = typeof context?.keyHint === "function" ? (context.keyHint("app.tools.expand", "to expand") as string) : undefined;
+				component.setText(
+					renderResultText(tool, context?.args, result, { expanded: Boolean(options?.expanded), isPartial: Boolean(options?.isPartial), ...(expandHint ? { expandHint } : {}) }, styleFor(theme)),
+				);
+				return component;
+			},
+		};
+	}
+
 	let requestCounter = 0;
 	const nextRequestId = (): string => `${sessionId ?? "session"}-${++requestCounter}`;
 
@@ -361,6 +384,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 					"number, a conclusion), not for routine progress. `to` names who it is for; it is required when the web UI has more " +
 					"than one user (see web_list_users), and [\"all\"] addresses everyone.",
 			promptSnippet: review ? "Ask the web UI user to review or decide something" : "Highlight a key result in the web UI",
+			...toolRenderers(name),
 			parameters: Type.Object({
 				title: Type.String({ description: "One-line summary, at most 100 characters. It becomes the card title and the reply tag." }),
 				details: Type.Optional(Type.String({ description: "Markdown body shown in the card: the question, options or the result itself." })),
@@ -405,6 +429,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 				"Send one image to this session's web UI chat. Use only when the user asks to show an image or chart. " +
 				"Provide a local file path or base64 data. PNG, JPEG, GIF and WebP up to 8 MiB are accepted.",
 			promptSnippet: "Show an image (chart, screenshot) in the web UI chat",
+			...toolRenderers("web_send_image"),
 			parameters: Type.Object({
 				path: Type.Optional(Type.String({ description: "Local image file path" })),
 				base64: Type.Optional(Type.String({ description: "Base64 image data" })),
@@ -452,6 +477,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 				"List the people who use the web UI, as {id, displayName}. Use it to find the id to pass as `to` in " +
 				"web_request_review or web_highlight when a specific person should see an item.",
 			promptSnippet: "List web UI user ids and names",
+			...toolRenderers("web_list_users"),
 			parameters: Type.Object({}),
 			async execute(): Promise<{ content: Array<{ type: "text"; text: string }>; details: { ok: boolean; error?: string; users?: Array<{ id: string; displayName: string }> } }> {
 				const unavailable = (text: string) => ({ content: [{ type: "text" as const, text }], details: { ok: false, error: text } });
