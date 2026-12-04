@@ -32,7 +32,7 @@ export interface Fixture {
 export async function fixture(
 	existingDir?: string,
 	existingRegistry?: { agents: RegistryAgent[] },
-	extra: Partial<HubOptions> & { serverStats?: ConsoleConfig["serverStats"]; push?: ConsoleConfig["push"] } = {},
+	extra: Partial<HubOptions> & { serverStats?: ConsoleConfig["serverStats"]; push?: ConsoleConfig["push"]; serverName?: string } = {},
 ): Promise<Fixture> {
 	const dir = existingDir ?? (await mkdtemp(join(tmpdir(), "pwu-")));
 	const paths = consolePaths(dir);
@@ -43,7 +43,7 @@ export async function fixture(
 	await writeFile(join(dir, "marked.js"), "// marked");
 	const config: ConsoleConfig = {
 		...DEFAULT_CONFIG,
-		server: { host: "127.0.0.1", port: 0, secure: false },
+		server: { ...DEFAULT_CONFIG.server, ...(extra.serverName ? { name: extra.serverName } : {}), host: "127.0.0.1", port: 0, secure: false },
 		users: {
 			arnab: { displayName: "Arnab", passwordHash: await hashPassword("arnab-password") },
 			johnny: { displayName: "Johnny", passwordHash: await hashPassword("johnny-password") },
@@ -54,6 +54,7 @@ export async function fixture(
 	};
 	delete extra.serverStats;
 	delete extra.push;
+	delete extra.serverName;
 	const registry = existingRegistry ?? {
 		agents: [
 			{ sessionId: KEY, registryId: "r1", name: "ML Engineer 1", teams: ["ml"], cwd: "/work/ml", status: "active" as const },

@@ -81,7 +81,7 @@ test("secure mode marks the session cookie Secure", async () => {
 	const hub = new Hub({
 		config: {
 			...DEFAULT_CONFIG,
-			server: { host: "127.0.0.1", port: 0, secure: true },
+			server: { ...DEFAULT_CONFIG.server, host: "127.0.0.1", port: 0, secure: true },
 			users: { arnab: { displayName: "Arnab", passwordHash: await hashPassword("arnab-password") } },
 		},
 		paths,
@@ -1053,13 +1053,13 @@ test("a card pings the people it is addressed to who subscribed: the payload nam
 		await postCard(bridge, "flag", "Approve the spend", "A secret detail", ["arnab"]);
 		await nextPush(1);
 		assert.deepEqual(who(0), ["arnab-phone"], "only the addressee");
-		assert.deepEqual(sent[0]?.payload, { v: 1, title: "Review needed", body: "ML Engineer 1", tag: `review-${KEY}`, agentKey: KEY, silent: true });
+		assert.deepEqual(sent[0]?.payload, { v: 1, title: "Pi Team · Review needed", body: "ML Engineer 1", tag: `review-${KEY}`, agentKey: KEY, silent: true });
 		assert.equal(sent[0]?.subject, "mailto:pi-team-console@example.invalid");
 
 		await postCard(bridge, "highlight", "Best run", "details nobody should see", ["johnny"]);
 		await nextPush(2);
 		assert.deepEqual(who(1), ["johnny-phone"]);
-		assert.deepEqual(sent[1]?.payload, { v: 1, title: "Highlight", body: "ML Engineer 1", tag: `highlight-${KEY}`, agentKey: KEY, silent: true });
+		assert.deepEqual(sent[1]?.payload, { v: 1, title: "Pi Team · Highlight", body: "ML Engineer 1", tag: `highlight-${KEY}`, agentKey: KEY, silent: true });
 		assert.equal(/Approve the spend|secret|Best run|nobody/.test(JSON.stringify(sent)), false, "no card text in any push");
 
 		// "all" reaches both, in the order of the configured users.

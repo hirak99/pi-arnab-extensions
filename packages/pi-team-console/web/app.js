@@ -13,6 +13,9 @@ import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, it
 
 const $ = (id) => document.getElementById(id);
 
+// The hub puts this console's configured name in the served page title.
+const BASE_TITLE = document.title;
+
 // ─── Header, chat header, status bar ─────────────────────────────────────────
 
 function renderUser() {
@@ -63,7 +66,7 @@ function renderStatus() {
 
 function renderTitle() {
 	const flags = store.agents.reduce((n, a) => n + (a.flags > 0 ? 1 : 0), 0);
-	document.title = flags ? `(${flags}) Pi Team` : "Pi Team";
+	document.title = flags ? `(${flags}) ${BASE_TITLE}` : BASE_TITLE;
 }
 
 function renderAll() {

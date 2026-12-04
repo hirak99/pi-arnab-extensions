@@ -29,6 +29,7 @@ import type {
 } from "../protocol.ts";
 import { StatsRunner } from "./stats.ts";
 import type { RunSource } from "./stats.ts";
+import { renderIndex, renderManifest } from "./branding.ts";
 import { PushInputError, PushService } from "./push.ts";
 import type { PushCategory } from "./push.ts";
 import type { PushSender } from "./push.ts";
@@ -339,7 +340,8 @@ export class Hub {
 		this.options.config = {
 			...next,
 			// Keep the running listener settings so behaviour matches what is actually bound.
-			server: restartRequired ? previous.server : next.server,
+			// The name is not part of the listener, so it always applies.
+			server: restartRequired ? { ...previous.server, name: next.server.name } : next.server,
 		};
 		this.store.setMaxMessages(next.history.maxMessagesPerAgent);
 		if (JSON.stringify(previous.serverStats) !== JSON.stringify(next.serverStats)) {
@@ -586,7 +588,7 @@ export class Hub {
 		const label = kind === "flag" ? "review" : "highlight";
 		const payload = JSON.stringify({
 			v: 1,
-			title: kind === "flag" ? "Review needed" : "Highlight",
+			title: `${this.options.config.server.name} · ${kind === "flag" ? "Review needed" : "Highlight"}`,
 			body: name,
 			tag: `${label}-${key}`,
 			agentKey: key,
@@ -647,6 +649,12 @@ export class Hub {
 			} catch {
 				bytes = undefined;
 			}
+		}
+		if (file && bytes && file === join(this.webRoot, "index.html")) {
+			bytes = Buffer.from(renderIndex(bytes.toString("utf8"), this.options.config.server.name), "utf8");
+		} else if (file && bytes && file === join(this.webRoot, "manifest.webmanifest")) {
+			const manifest = renderManifest(bytes.toString("utf8"), this.options.config.server.name);
+			bytes = manifest === undefined ? undefined : Buffer.from(manifest, "utf8");
 		}
 		if (!file || !bytes) {
 			res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", ...SECURITY_HEADERS });

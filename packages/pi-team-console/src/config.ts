@@ -27,6 +27,8 @@ export const STAT_BUILTINS = ["cpu", "memory", "gpu"] as const;
 
 export interface ConsoleConfig {
 	server: {
+		/** What this console calls itself: page title, logo, installed-app name and notification titles. */
+		name: string;
 		host: string;
 		port: number;
 		/**
@@ -48,7 +50,7 @@ export interface ConsoleConfig {
 }
 
 export const DEFAULT_CONFIG: ConsoleConfig = {
-	server: { host: "127.0.0.1", port: 8787, secure: false },
+	server: { name: "Pi Team", host: "127.0.0.1", port: 8787, secure: false },
 	users: {},
 	history: { maxMessagesPerAgent: 2000 },
 	serverStats: { sources: [] },
@@ -113,6 +115,11 @@ export function parseConfig(raw: unknown): ConsoleConfig {
 	const host = server.host ?? DEFAULT_CONFIG.server.host;
 	const port = server.port ?? DEFAULT_CONFIG.server.port;
 	const secure = server.secure ?? DEFAULT_CONFIG.server.secure;
+	const name = server.name ?? DEFAULT_CONFIG.server.name;
+	// eslint-disable-next-line no-control-regex
+	if (typeof name !== "string" || !name.trim() || name.trim().length > 40 || /[\u0000-\u001f\u007f]/.test(name)) {
+		throw new ConfigError("server.name must be 1 to 40 characters without control characters");
+	}
 	if (typeof host !== "string" || !host.trim()) throw new ConfigError("server.host must be a non-empty string");
 	if (typeof port !== "number" || !Number.isInteger(port) || port < 0 || port > 65535) {
 		throw new ConfigError("server.port must be an integer from 0 to 65535");
@@ -141,7 +148,7 @@ export function parseConfig(raw: unknown): ConsoleConfig {
 	if (typeof max !== "number" || !Number.isInteger(max) || max < 50 || max > 100_000) {
 		throw new ConfigError("history.maxMessagesPerAgent must be an integer from 50 to 100000");
 	}
-	return { server: { host: host.trim(), port, secure }, users, history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push) };
+	return { server: { name: name.trim(), host: host.trim(), port, secure }, users, history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push) };
 }
 
 function parsePush(raw: unknown): ConsoleConfig["push"] {

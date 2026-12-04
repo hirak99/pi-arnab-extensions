@@ -63,7 +63,7 @@ sessions pick it up on their next `/reload`.
 
 ```json
 {
-  "server": { "host": "127.0.0.1", "port": 8787, "secure": false },
+  "server": { "name": "Pi Team", "host": "127.0.0.1", "port": 8787, "secure": false },
   "users": { "arnab": { "displayName": "Arnab", "passwordHash": "scrypt$…" } },
   "history": { "maxMessagesPerAgent": 2000 }
 }
@@ -74,6 +74,12 @@ and a tool-call chip counts 0.1, so tool-heavy runs do not push the discussion
 out of the history. The oldest messages are dropped once the total passes 1.25
 times the budget.
 
+- `server.name`: what this console calls itself (default `Pi Team`, 1 to 40 characters).
+  It is the page title, the logo (the last word takes the accent colour), the name of the
+  installed app, and the start of every notification title ("Hermes · Review needed"), so
+  with several consoles you can tell them apart. The home-screen label is the name cut to
+  12 characters. A `SIGHUP` applies a new name to pages and the manifest; an app that is
+  already installed keeps its old home-screen label until you remove it and add it again.
 - `server.host`/`port`: where the browser UI listens. The default is loopback;
   reach it over an SSH forward, or put an HTTPS front end (Tailscale serve,
   Cloudflare, a reverse proxy) in front.
@@ -81,7 +87,8 @@ times the budget.
   marked `Secure`. The server reads no forwarded headers. It warns when bound
   to a non-loopback address with `secure: false`.
 - Reload without restarting: send the hub `SIGHUP` (`systemctl --user reload
-  pi-team-console`). Users (added, removed, new password) and `history` take effect;
+  pi-team-console`). Users (added, removed, new password), `history`, `server.name`,
+  `serverStats` and `push` take effect;
   a removed user or one with a new password is signed out everywhere. Changes
   to `server` need a restart and are reported. A config that fails to parse is
   rejected and the previous one stays in force.

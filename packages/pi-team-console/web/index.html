@@ -3,11 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<title>Pi Team</title>
+<title>{{name}}</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="theme-color" content="#161b24">
+<meta name="application-name" content="{{name}}">
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="/vendor/katex.css">
 <link rel="stylesheet" href="/styles.css">
@@ -16,7 +17,7 @@
 
 <div id="login" class="login" hidden>
   <form id="loginform" class="logincard" autocomplete="on">
-    <div class="logo big">Pi <span>Team</span></div>
+    <div class="logo big">{{logo}}</div>
     <input id="lu" name="username" placeholder="Username" autocomplete="username" required>
     <input id="lp" name="password" type="password" placeholder="Password" autocomplete="current-password" required>
     <button class="send" type="submit">Sign in</button>
@@ -27,7 +28,7 @@
 <div class="app" id="app" hidden>
   <header class="top">
     <button class="burger" id="burger">☰ Agents</button>
-    <div class="logo">Pi <span>Team</span></div>
+    <div class="logo">{{logo}}</div>
     <div class="spacer"><button class="statsbar" id="statsbar" hidden aria-haspopup="true" aria-label="Server status"></button></div>
     <div class="me" id="me">
       <span class="name" id="myname"></span><span class="avatar" id="myavatar"></span>
