@@ -90,7 +90,7 @@ times the budget.
   pi-team-console`). Users (added, removed, new password), `history`, `server.name`,
   `serverStats` and `push` take effect;
   a removed user or one with a new password is signed out everywhere. Changes
-  to `server` need a restart and are reported. A config that fails to parse is
+  to `server.host`, `port` or `secure` need a restart and are reported. A config that fails to parse is
   rejected and the previous one stays in force.
 
 ### Server stats (optional)
