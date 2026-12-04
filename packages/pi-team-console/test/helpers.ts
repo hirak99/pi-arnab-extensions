@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { WebSocket } from "ws";
 
 import { hashPassword } from "../src/auth.ts";
-import { DEFAULT_CONFIG, webUiPaths } from "../src/config.ts";
-import type { WebUiConfig } from "../src/config.ts";
+import { DEFAULT_CONFIG, consolePaths } from "../src/config.ts";
+import type { ConsoleConfig } from "../src/config.ts";
 import { Hub } from "../src/hub/hub.ts";
 import type { HubOptions } from "../src/hub/hub.ts";
 import type { RegistryAgent } from "../src/hub/registry.ts";
@@ -34,13 +34,13 @@ export async function fixture(
 	extra: Partial<HubOptions> = {},
 ): Promise<Fixture> {
 	const dir = existingDir ?? (await mkdtemp(join(tmpdir(), "pwu-")));
-	const paths = webUiPaths(dir);
+	const paths = consolePaths(dir);
 	await mkdir(join(dir, "web"), { recursive: true });
 	await writeFile(join(dir, "web", "index.html"), "<!doctype html><title>t</title>");
 	await writeFile(join(dir, "web", "app.js"), "export {};");
 	await writeFile(join(dir, "secret.txt"), "top secret");
 	await writeFile(join(dir, "marked.js"), "// marked");
-	const config: WebUiConfig = {
+	const config: ConsoleConfig = {
 		...DEFAULT_CONFIG,
 		server: { host: "127.0.0.1", port: 0, secure: false },
 		users: {

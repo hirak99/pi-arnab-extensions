@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, hashPassword, verifyAgainstDummy, verifyPassword } from "../src/auth.ts";
-import { ConfigError, DEFAULT_CONFIG, loadConfig, parseConfig, saveConfig, webUiPaths } from "../src/config.ts";
+import { ConfigError, DEFAULT_CONFIG, consoleDir, consolePaths, loadConfig, parseConfig, saveConfig } from "../src/config.ts";
 
 test("passwords hash with scrypt and verify only when correct", async () => {
 	const hash = await hashPassword("correct horse battery");
@@ -106,12 +106,34 @@ test("config validation fills defaults and rejects malformed input precisely", a
 test("config files are written atomically with owner-only permissions", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "web-ui-config-"));
 	try {
-		const paths = webUiPaths(dir);
-		await assert.rejects(loadConfig(paths.config), /pi-web-ui init/);
+		const paths = consolePaths(dir);
+		await assert.rejects(loadConfig(paths.config), /pi-team-console init/);
 		await saveConfig(paths.config, DEFAULT_CONFIG);
 		assert.equal((await stat(paths.config)).mode & 0o777, 0o600);
 		assert.deepEqual(await loadConfig(paths.config), DEFAULT_CONFIG);
 	} finally {
 		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("the console folder follows the environment, then the new name, and still finds a pre-rename folder", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pwu-home-"));
+	try {
+		const current = join(home, ".pi", "agent", "pi-team-console");
+		const legacy = join(home, ".pi", "agent", "pi-web-ui");
+		// Nothing set up yet: the new name.
+		assert.equal(consoleDir({}, home), current);
+		// A machine set up before the rename keeps using its old folder...
+		await mkdir(legacy, { recursive: true });
+		assert.equal(consoleDir({}, home), legacy);
+		// ...until the new folder exists, which always wins.
+		await mkdir(current, { recursive: true });
+		assert.equal(consoleDir({}, home), current);
+		// The environment wins over both; the old variable name still works but loses to the new one.
+		assert.equal(consoleDir({ PI_TEAM_CONSOLE_DIR: " /x/new " }, home), "/x/new");
+		assert.equal(consoleDir({ PI_WEB_UI_DIR: "/x/old" }, home), "/x/old");
+		assert.equal(consoleDir({ PI_TEAM_CONSOLE_DIR: "/x/new", PI_WEB_UI_DIR: "/x/old" }, home), "/x/new");
+	} finally {
+		await rm(home, { recursive: true, force: true });
 	}
 });

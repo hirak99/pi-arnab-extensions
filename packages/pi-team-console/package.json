@@ -1,7 +1,7 @@
 {
-  "name": "pi-web-ui",
+  "name": "pi-team-console",
   "version": "0.1.0",
-  "description": "Optional web UI for Pi agents: a password-protected hub with live chat, flags, highlights and bookmarks, plus a bridge extension that connects each Pi session to it.",
+  "description": "Team console for Pi agents: a password-protected web interface to chat with, watch and manage a team of agents (live status, reviews, highlights, bookmarks, muting), plus a bridge extension that connects each Pi session to it.",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -9,7 +9,7 @@
     "pi-package"
   ],
   "bin": {
-    "pi-web-ui": "./src/cli.ts"
+    "pi-team-console": "./src/cli.ts"
   },
   "scripts": {
     "test": "node --experimental-strip-types --test test/*.test.ts",

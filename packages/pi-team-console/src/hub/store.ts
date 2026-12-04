@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 
 import { REPLY_TITLE_MAX, excerpt } from "../protocol.ts";
 import type { ChatMessage, ImageRef, Mark, MarkKind } from "../protocol.ts";
-import type { WebUiPaths } from "../config.ts";
+import type { ConsolePaths } from "../config.ts";
 
 const AGENT_KEY = /^[A-Za-z0-9_-]{8,80}$/;
 const MAX_MARKS = 5000;
@@ -122,7 +122,7 @@ export function replyExcerpt(text: string): string {
  * atomically after a short debounce.
  */
 export class HubStore {
-	private readonly paths: WebUiPaths;
+	private readonly paths: ConsolePaths;
 	private maxMessages: number;
 	private state: PersistedState = emptyState();
 	private histories = new Map<string, ChatMessage[]>();
@@ -130,7 +130,7 @@ export class HubStore {
 	private saveTimer: NodeJS.Timeout | undefined;
 	private dirty = false;
 
-	constructor(paths: WebUiPaths, maxMessages: number) {
+	constructor(paths: ConsolePaths, maxMessages: number) {
 		this.paths = paths;
 		this.maxMessages = maxMessages;
 	}

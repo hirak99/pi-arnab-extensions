@@ -19,7 +19,7 @@ function io(dir: string, passwords: string[] = [], stdin = ""): CliIo & { stdout
 		err: (text) => void stderr.push(text),
 		askPassword: async () => queue.shift() ?? "",
 		readStdin: async () => stdin,
-		env: { PI_WEB_UI_DIR: dir },
+		env: { PI_TEAM_CONSOLE_DIR: dir },
 	};
 }
 

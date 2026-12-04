@@ -10,7 +10,7 @@ import { Type } from "typebox";
 import { createControlCommands, isControlMessage, runControlMessage } from "pi-discord-remote/extensions/control-commands.ts";
 import type { ControlEnv } from "pi-discord-remote/extensions/control-commands.ts";
 
-import { webUiDir, webUiPaths } from "../config.ts";
+import { consoleDir, consolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
 import { STATUS_ITEMS_MAX } from "../protocol.ts";
 import type { AgentStatus, PromptFromWeb, StatusItem } from "../protocol.ts";
@@ -29,14 +29,14 @@ const WATCH_REQUEST_SCHEMA = "pi-watch.extension-request.v1";
 const WATCH_RESPONSE_SCHEMA = "pi-watch.extension-response.v1";
 const STATUS_TIMEOUT_MS = 500;
 const TOKEN_PUSH_MS = 2000;
-const RELOAD_ACK_KEY = Symbol.for("pi-web-ui.reload-ack");
+const RELOAD_ACK_KEY = Symbol.for("pi-team-console.reload-ack");
 /**
  * One bridge per process. Pi subagents run as child sessions in the same process
  * and load every extension, so without this each subagent would connect as a
  * separate fake agent. The first (root) session claims the slot; only its owner
  * releases it, when that runtime shuts down.
  */
-const OWNER_KEY = Symbol.for("pi-web-ui.bridge-owner");
+const OWNER_KEY = Symbol.for("pi-team-console.bridge-owner");
 
 const WEB_COMMANDS = createControlCommands({
 	prefix: "/",
@@ -59,7 +59,7 @@ const CARD_GUIDELINE =
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyCtx = any;
 
-export default function piWebUi(pi: ExtensionAPI): void {
+export default function piTeamConsole(pi: ExtensionAPI): void {
 	let ctxRef: AnyCtx | null = null;
 	let sessionId: string | null = null;
 	let client: BridgeClient | null = null;
@@ -290,17 +290,17 @@ export default function piWebUi(pi: ExtensionAPI): void {
 		epoch++;
 		subscribeBus();
 		client = new BridgeClient({
-			socketPath: webUiPaths(webUiDir()).socket,
+			socketPath: consolePaths(consoleDir()).socket,
 			sessionId,
 			cwd: ctx.cwd ?? process.cwd(),
 			status: currentStatus,
 			onPrompt: (prompt) => handlePrompt(prompt),
 			onConnectionChange: (connected) => {
-				if (ctx.hasUI) ctx.ui.setStatus("pi-web-ui", connected ? "🌐 web" : "🌐 web (waiting for hub)");
+				if (ctx.hasUI) ctx.ui.setStatus("pi-team-console", connected ? "🌐 web" : "🌐 web (waiting for hub)");
 				if (connected) onConnected();
 			},
 			onHubError: (message) => {
-				if (ctx.hasUI) ctx.ui.notify(`pi-web-ui: ${message}`, "warning");
+				if (ctx.hasUI) ctx.ui.notify(`pi-team-console: ${message}`, "warning");
 			},
 		});
 		client.start();
@@ -315,7 +315,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 		unsubscribeBus();
 		for (const settle of pendingStatus.values()) settle(undefined);
 		pendingStatus.clear();
-		if (ctx?.hasUI) ctx.ui.setStatus("pi-web-ui", undefined);
+		if (ctx?.hasUI) ctx.ui.setStatus("pi-team-console", undefined);
 	}
 
 	function onConnected(): void {
@@ -714,7 +714,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 		// machine; with no config the extension stays inert. /web stop lasts until
 		// the next session start or reload.
 		isRoot = claimRoot();
-		if (isRoot && existsSync(webUiPaths(webUiDir()).config)) startBridge(ctx);
+		if (isRoot && existsSync(consolePaths(consoleDir()).config)) startBridge(ctx);
 		void event;
 	});
 
@@ -727,7 +727,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 	});
 
 	pi.registerCommand("web", {
-		description: "Connect this session to the pi-web-ui hub: /web start | stop | status",
+		description: "Connect this session to the pi-team-console hub: /web start | stop | status",
 		handler: async (args: string, ctx: AnyCtx) => {
 			ctxRef = ctx;
 			const sub = (args ?? "").trim().split(/\s+/)[0] || "status";
@@ -739,7 +739,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 				if (!isRoot) return say("This is not the main session of its process (for example a subagent), so it does not connect.", "warning");
 				sessionId = ctx.sessionManager?.getSessionId?.() ?? sessionId;
 				startBridge(ctx);
-				return say(`Connecting to the web hub at ${webUiPaths(webUiDir()).socket}. If it is not running, start it with \`pi-web-ui serve\`; this session reconnects automatically.`);
+				return say(`Connecting to the web hub at ${consolePaths(consoleDir()).socket}. If it is not running, start it with \`pi-team-console serve\`; this session reconnects automatically.`);
 			}
 			if (sub === "stop") {
 				if (!client) return say("Not connected.");
@@ -747,7 +747,7 @@ export default function piWebUi(pi: ExtensionAPI): void {
 				return say("Disconnected from the web hub.");
 			}
 			if (sub === "status") {
-				return say(client ? (client.connected ? "Connected to the web hub." : "Waiting for the web hub (retrying).") : (existsSync(webUiPaths(webUiDir()).config) ? "Not connected. Use /web start." : "Not connected: no web UI config on this machine (run pi-web-ui init)."));
+				return say(client ? (client.connected ? "Connected to the web hub." : "Waiting for the web hub (retrying).") : (existsSync(consolePaths(consoleDir()).config) ? "Not connected. Use /web start." : "Not connected: no web UI config on this machine (run pi-team-console init)."));
 			}
 			return say("Usage: /web start | stop | status", "warning");
 		},

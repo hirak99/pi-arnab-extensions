@@ -9,8 +9,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { WebSocket } from "ws";
 
 import { LoginThrottle, hashPassword } from "../src/auth.ts";
-import { DEFAULT_CONFIG, webUiPaths } from "../src/config.ts";
-import type { WebUiConfig } from "../src/config.ts";
+import { DEFAULT_CONFIG, consolePaths } from "../src/config.ts";
+import type { ConsoleConfig } from "../src/config.ts";
 import { Hub } from "../src/hub/hub.ts";
 import type { BridgeToHub, ChatMessage, HubToBridge, HubToBrowser, Mark } from "../src/protocol.ts";
 import { KEY, KEY2, PNG, agentOf, agentsMsg, fixture, login, openBridge, openBrowser } from "./helpers.ts";
@@ -77,7 +77,7 @@ test("secure mode marks the session cookie Secure", async () => {
 	await fx.cleanup();
 	// Build a second fixture with secure: true by editing config through a fresh hub instance.
 	const dir = await mkdtemp(join(tmpdir(), "pwu-secure-"));
-	const paths = webUiPaths(dir);
+	const paths = consolePaths(dir);
 	const hub = new Hub({
 		config: {
 			...DEFAULT_CONFIG,
@@ -162,7 +162,7 @@ test("the bridge socket is private and a second hub refuses to take it over", as
 	const fx = await fixture();
 	try {
 		assert.equal((await stat(fx.hub.socketPath)).mode & 0o777, 0o600);
-		const second = new Hub({ config: DEFAULT_CONFIG, paths: webUiPaths(fx.dir), webRoot: fx.dir, vendor: {} });
+		const second = new Hub({ config: DEFAULT_CONFIG, paths: consolePaths(fx.dir), webRoot: fx.dir, vendor: {} });
 		await assert.rejects(second.start(), /already listening/);
 	} finally {
 		await fx.cleanup();
@@ -498,7 +498,7 @@ test("reloading the config applies user changes live and signs out removed or re
 		const johnnyClosed = new Promise<number>((done) => johnnySocket.ws.once("close", (code) => done(code)));
 		const arnabClosed = new Promise<number>((done) => arnabSocket.ws.once("close", (code) => done(code)));
 
-		const current = (fx.hub as any).options.config as WebUiConfig;
+		const current = (fx.hub as any).options.config as ConsoleConfig;
 		const result = await fx.hub.reloadConfig({
 			...current,
 			server: { ...current.server, port: current.server.port + 1 },
@@ -522,8 +522,8 @@ test("reloading the config applies user changes live and signs out removed or re
 		assert.equal((await login(fx, "arnab", "a-brand-new-password")).status, 200);
 
 		// The listener keeps working: the running port is retained, not the unapplied one.
-		assert.equal(((fx.hub as any).options.config as WebUiConfig).server.port, current.server.port);
-		assert.equal(((fx.hub as any).options.config as WebUiConfig).history.maxMessagesPerAgent, 75);
+		assert.equal(((fx.hub as any).options.config as ConsoleConfig).server.port, current.server.port);
+		assert.equal(((fx.hub as any).options.config as ConsoleConfig).history.maxMessagesPerAgent, 75);
 
 		// A reload that changes nothing reports nothing.
 		const same = await fx.hub.reloadConfig((fx.hub as any).options.config);
@@ -730,8 +730,8 @@ test("each person's cleared items expire after 24h for them alone, and a mark is
 test("with a single user, the addressee may be omitted and defaults to them", async () => {
 	const fx = await fixture();
 	try {
-		const current = (fx.hub as any).options.config as WebUiConfig;
-		await fx.hub.reloadConfig({ ...current, users: { arnab: current.users.arnab as WebUiConfig["users"][string] } });
+		const current = (fx.hub as any).options.config as ConsoleConfig;
+		await fx.hub.reloadConfig({ ...current, users: { arnab: current.users.arnab as ConsoleConfig["users"][string] } });
 		const bridge = await openBridge(fx);
 		bridge.send({ type: "flag", requestId: "solo-1", kind: "flag", title: "No addressee needed" } satisfies BridgeToHub);
 		const result = await bridge.waitFor((m): m is Extract<HubToBridge, { type: "flagResult" }> => m.type === "flagResult");

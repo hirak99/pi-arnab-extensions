@@ -4,8 +4,8 @@ import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import { hashPassword } from "./auth.ts";
-import { ConfigError, DEFAULT_CONFIG, isLoopbackHost, loadConfig, saveConfig, webUiDir, webUiPaths } from "./config.ts";
-import type { WebUiConfig } from "./config.ts";
+import { ConfigError, DEFAULT_CONFIG, isLoopbackHost, loadConfig, saveConfig, consoleDir, consolePaths } from "./config.ts";
+import type { ConsoleConfig } from "./config.ts";
 import { Hub } from "./hub/hub.ts";
 import { teamRegistrySource } from "./hub/registry.ts";
 
@@ -21,18 +21,18 @@ export interface CliIo {
 	env: NodeJS.ProcessEnv;
 }
 
-const USAGE = `pi-web-ui: password-protected web UI for Pi agents
+const USAGE = `pi-team-console: the team console for Pi agents (a password-protected web UI)
 
 Usage:
-  pi-web-ui init [--user <id>] [--name <display name>]   create a starter config with a first user
-  pi-web-ui add-user <id> [--name <display name>]        add a user, or change a user's password
-  pi-web-ui serve                                         run the hub (foreground; use a service manager;
-                                                          SIGHUP reloads users and history size)
+  pi-team-console init [--user <id>] [--name <display name>]   create a starter config with a first user
+  pi-team-console add-user <id> [--name <display name>]        add a user, or change a user's password
+  pi-team-console serve                                        run the hub (foreground; use a service manager;
+                                                               SIGHUP reloads users and history size)
 
 Options for init and add-user:
   --password-stdin    read the password from stdin instead of prompting
 
-Config:  ${"$"}PI_WEB_UI_DIR/config.json (default ~/.pi/agent/pi-web-ui/config.json), hand-edited, mode 0600.
+Config:  ${"$"}PI_TEAM_CONSOLE_DIR/config.json (default ~/.pi/agent/pi-team-console/config.json), hand-edited, mode 0600.
 Pi sessions on this machine connect automatically once this config exists; /web stop and /web start toggle one session.
 `;
 
@@ -95,40 +95,40 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 		io.err(`${error instanceof Error ? error.message : String(error)}\n`);
 		return 2;
 	}
-	const paths = webUiPaths(webUiDir(io.env));
+	const paths = consolePaths(consoleDir(io.env));
 	try {
 		switch (parsed.command) {
 			case "init": {
-				if (await exists(paths.config)) throw new ConfigError(`${paths.config} already exists; edit it by hand or use: pi-web-ui add-user <id>`);
+				if (await exists(paths.config)) throw new ConfigError(`${paths.config} already exists; edit it by hand or use: pi-team-console add-user <id>`);
 				const id = String(parsed.flags.get("user") ?? "admin");
 				if (!USER_ID.test(id)) throw new ConfigError(`user id "${id}" must use letters, digits, ".", "_" or "-"`);
 				const name = String(parsed.flags.get("name") ?? id);
 				const password = await readPassword(parsed, io, id);
-				const config: WebUiConfig = {
+				const config: ConsoleConfig = {
 					...DEFAULT_CONFIG,
 					users: { [id]: { displayName: name, passwordHash: await hashPassword(password) } },
 				};
 				await saveConfig(paths.config, config);
 				io.out(`Wrote ${paths.config} (mode 0600) with user "${id}".\n`);
 				io.out(`Defaults: listen on ${config.server.host}:${config.server.port}. Edit "server" to change host/port; set "secure": true when serving over HTTPS.\n`);
-				io.out("Start the hub with: pi-web-ui serve\n");
+				io.out("Start the hub with: pi-team-console serve\n");
 				return 0;
 			}
 			case "add-user": {
 				const id = parsed.positional[0];
-				if (!id || !USER_ID.test(id)) throw new ConfigError("usage: pi-web-ui add-user <id> [--name <display name>]");
+				if (!id || !USER_ID.test(id)) throw new ConfigError("usage: pi-team-console add-user <id> [--name <display name>]");
 				const config = await loadConfig(paths.config);
 				const existing = config.users[id];
 				const name = String(parsed.flags.get("name") ?? existing?.displayName ?? id);
 				const password = await readPassword(parsed, io, id);
 				config.users[id] = { displayName: name, passwordHash: await hashPassword(password) };
 				await saveConfig(paths.config, config);
-				io.out(`${existing ? "Updated" : "Added"} user "${id}". A running hub picks this up on SIGHUP (systemctl --user reload pi-web-ui) or after a restart.\n`);
+				io.out(`${existing ? "Updated" : "Added"} user "${id}". A running hub picks this up on SIGHUP (systemctl --user reload pi-team-console) or after a restart.\n`);
 				return 0;
 			}
 			case "serve": {
 				const config = await loadConfig(paths.config);
-				if (Object.keys(config.users).length === 0) throw new ConfigError("no users configured; run: pi-web-ui add-user <id>");
+				if (Object.keys(config.users).length === 0) throw new ConfigError("no users configured; run: pi-team-console add-user <id>");
 				if (!isLoopbackHost(config.server.host) && !config.server.secure) {
 					io.err(
 						`Warning: listening on ${config.server.host} with "secure": false. Passwords and session cookies would travel unencrypted; put an HTTPS front end in front and set "secure": true, or bind to 127.0.0.1.\n`,
@@ -136,7 +136,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 				}
 				const hub = new Hub({ config, paths, registry: teamRegistrySource() });
 				await hub.start();
-				io.out(`pi-web-ui listening on http://${config.server.host}:${hub.port}/ (agents connect via ${hub.socketPath})\n`);
+				io.out(`pi-team-console listening on http://${config.server.host}:${hub.port}/ (agents connect via ${hub.socketPath})\n`);
 				const reload = async (): Promise<void> => {
 					try {
 						const result = await hub.reloadConfig(await loadConfig(paths.config));

@@ -12,7 +12,7 @@ Each package retains its own authorship, attribution, and license.
 | Agentic Team | `packages/agentic-team` | Original project; Apache-2.0 |
 | Watch | `packages/pi-watch` | Original project; Apache-2.0 |
 | Background Jobs | `packages/pi-background-jobs` | Original project; Apache-2.0 |
-| Web UI | `packages/pi-web-ui` | Original project; Apache-2.0 (optional; inert until `pi-web-ui init` creates a config) |
+| Web UI | `packages/pi-team-console` | Original project; Apache-2.0 (optional; inert until `pi-team-console init` creates a config) |
 
 ## Recommended companion plugins
 

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
-import type { WebUiConfig, WebUiPaths } from "../config.ts";
+import type { ConsoleConfig, ConsolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
 import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, STATUS_ITEMS_MAX, excerpt } from "../protocol.ts";
 import type {
@@ -68,8 +68,8 @@ export interface ConfigReload {
 }
 
 export interface HubOptions {
-	config: WebUiConfig;
-	paths: WebUiPaths;
+	config: ConsoleConfig;
+	paths: ConsolePaths;
 	registry?: RegistrySource;
 	registryPollMs?: number;
 	/** Login throttle; tests inject one with a fake clock. */
@@ -241,7 +241,7 @@ export class Hub {
 		this.browserWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 		this.httpServer = createServer((req, res) => {
 			this.handleHttp(req, res).catch((error) => {
-				console.error("[pi-web-ui] request failed:", error);
+				console.error("[pi-team-console] request failed:", error);
 				if (!res.headersSent) this.json(res, 500, { error: "Internal error" });
 				else res.end();
 			});
@@ -275,7 +275,7 @@ export class Hub {
 	 * user, or one whose password changed, is signed out everywhere. The listening
 	 * address and `secure` need a restart, so they are only reported.
 	 */
-	async reloadConfig(next: WebUiConfig): Promise<ConfigReload> {
+	async reloadConfig(next: ConsoleConfig): Promise<ConfigReload> {
 		const previous = this.options.config;
 		const added = Object.keys(next.users).filter((id) => !previous.users[id]);
 		const removed = Object.keys(previous.users).filter((id) => !next.users[id]);
@@ -320,7 +320,7 @@ export class Hub {
 
 	async pruneExpired(now = Date.now()): Promise<void> {
 		this.pruneCleared(now);
-		await this.pruneStaleAgents(now).catch((error) => console.error("[pi-web-ui] pruning failed:", error));
+		await this.pruneStaleAgents(now).catch((error) => console.error("[pi-team-console] pruning failed:", error));
 	}
 
 	/** Resolves once messages already received from bridges have been handled. */
@@ -360,7 +360,7 @@ export class Hub {
 			});
 			probe.once("error", () => done(false));
 		});
-		if (alive) throw new Error(`another pi-web-ui hub is already listening on ${path}`);
+		if (alive) throw new Error(`another pi-team-console hub is already listening on ${path}`);
 		await rm(path, { force: true });
 	}
 
@@ -380,7 +380,7 @@ export class Hub {
 		try {
 			agents = await this.options.registry();
 		} catch (error) {
-			console.error("[pi-web-ui] registry read failed:", error);
+			console.error("[pi-team-console] registry read failed:", error);
 			return;
 		}
 		const signature = JSON.stringify(agents);
@@ -621,7 +621,7 @@ export class Hub {
 			try {
 				this.send(browser.ws, await this.agentsMessage(browser.user.id));
 			} catch (error) {
-				console.error("[pi-web-ui] agents broadcast failed:", error);
+				console.error("[pi-team-console] agents broadcast failed:", error);
 			}
 		}
 	}
@@ -678,7 +678,7 @@ export class Hub {
 				try {
 					key = (await this.onBridgeMessage(ws, key, message)) ?? key;
 				} catch (error) {
-					console.error("[pi-web-ui] bridge message failed:", error);
+					console.error("[pi-team-console] bridge message failed:", error);
 				}
 			});
 			this.bridgeTails.set(ws, tail);
@@ -898,7 +898,7 @@ export class Hub {
 				return;
 			}
 			this.onBrowserMessage(browser, message).catch((error) => {
-				console.error("[pi-web-ui] browser message failed:", error);
+				console.error("[pi-team-console] browser message failed:", error);
 				this.send(ws, { type: "error", message: "Request failed" });
 			});
 		});

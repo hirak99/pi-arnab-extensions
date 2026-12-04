@@ -6,7 +6,7 @@ export const store = {
 	user: null,
 	agents: [],
 	teams: [],
-	selected: localStorage.getItem("pi-web-ui.selected") || null,
+	selected: localStorage.getItem("pi-team-console.selected") || null,
 	messages: [],
 	marks: [],
 	markIndex: new Map(), // messageId -> { flag, highlight, bookmark }
@@ -98,7 +98,7 @@ export function selectAgent(key) {
 	}
 	emit("beforeSelect", store.selected);
 	store.selected = key;
-	localStorage.setItem("pi-web-ui.selected", key);
+	localStorage.setItem("pi-team-console.selected", key);
 	store.messages = [];
 	store.marks = [];
 	store.markIndex = new Map();

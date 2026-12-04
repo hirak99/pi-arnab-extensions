@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import piWebUi from "../src/bridge/index.ts";
+import piTeamConsole from "../src/bridge/index.ts";
 import { BridgeClient } from "../src/bridge/client.ts";
 import { classifyForeignUserText, customNoteText, formatWebPrompt, toolLabel } from "../src/bridge/format.ts";
 import type { AgentStatus, HubToBrowser } from "../src/protocol.ts";
@@ -198,10 +198,10 @@ async function withExtension(
 	const fx = await fixture();
 	const cwd = await mkdtemp(join(tmpdir(), "pwu-cwd-"));
 	await writeFile(join(fx.dir, "config.json"), "{}");
-	const previous = process.env.PI_WEB_UI_DIR;
-	process.env.PI_WEB_UI_DIR = fx.dir;
+	const previous = process.env.PI_TEAM_CONSOLE_DIR;
+	process.env.PI_TEAM_CONSOLE_DIR = fx.dir;
 	const fake = fakePi();
-	piWebUi(fake.pi);
+	piTeamConsole(fake.pi);
 	const ctx = fakeCtx(cwd);
 	try {
 		const browser = await openBrowser(fx, (await login(fx)).cookie ?? "");
@@ -216,8 +216,8 @@ async function withExtension(
 		}
 		browser.close();
 	} finally {
-		if (previous === undefined) delete process.env.PI_WEB_UI_DIR;
-		else process.env.PI_WEB_UI_DIR = previous;
+		if (previous === undefined) delete process.env.PI_TEAM_CONSOLE_DIR;
+		else process.env.PI_TEAM_CONSOLE_DIR = previous;
 		await fx.cleanup();
 		await rm(cwd, { recursive: true, force: true });
 	}
@@ -229,10 +229,10 @@ const messageWith = (text: string) => (m: HubToBrowser): m is Extract<HubToBrows
 test("with no hub config on the machine the bridge stays inert", async () => {
 	const fx = await fixture();
 	const cwd = await mkdtemp(join(tmpdir(), "pwu-cwd-"));
-	const previous = process.env.PI_WEB_UI_DIR;
-	process.env.PI_WEB_UI_DIR = fx.dir;
+	const previous = process.env.PI_TEAM_CONSOLE_DIR;
+	process.env.PI_TEAM_CONSOLE_DIR = fx.dir;
 	const fake = fakePi();
-	piWebUi(fake.pi);
+	piTeamConsole(fake.pi);
 	const ctx = fakeCtx(cwd);
 	try {
 		const browser = await openBrowser(fx, (await login(fx)).cookie ?? "");
@@ -246,8 +246,8 @@ test("with no hub config on the machine the bridge stays inert", async () => {
 		browser.close();
 	} finally {
 		await fake.fire("session_shutdown", { reason: "quit" }, ctx);
-		if (previous === undefined) delete process.env.PI_WEB_UI_DIR;
-		else process.env.PI_WEB_UI_DIR = previous;
+		if (previous === undefined) delete process.env.PI_TEAM_CONSOLE_DIR;
+		else process.env.PI_TEAM_CONSOLE_DIR = previous;
 		await fx.cleanup();
 		await rm(cwd, { recursive: true, force: true });
 	}
@@ -257,7 +257,7 @@ test("only the main session of a process connects; subagent child sessions never
 	await withExtension(async ({ browser, ctx, cwd }) => {
 		// A subagent is a child session in the same process that loads the same extension.
 		const child = fakePi();
-		piWebUi(child.pi);
+		piTeamConsole(child.pi);
 		const childCtx = fakeCtx(cwd);
 		(childCtx as any).sessionManager = { getSessionId: () => KEY2 };
 		await child.fire("session_start", { reason: "startup" }, childCtx);
@@ -381,7 +381,7 @@ test("/reload dispatches the internal command, and the next runtime acknowledges
 		await fake.fire("session_shutdown", { reason: "reload" }, ctx);
 		await browser.next((m) => agentsMsg(m) && agentOf(m)?.connected === false);
 		const next = fakePi();
-		piWebUi(next.pi);
+		piTeamConsole(next.pi);
 		await next.fire("session_start", { reason: "reload" }, ctx);
 		await browser.waitFor(messageWith("✅ Reloaded."));
 		const agents = await browser.next((m) => agentsMsg(m) && agentOf(m)?.connected === true);

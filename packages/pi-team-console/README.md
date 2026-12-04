@@ -1,10 +1,12 @@
-# pi-web-ui
+# pi-team-console
 
-An optional, password-protected web UI for working with several Pi agents at
-once: live chat per agent, a status bar, and three levels of attention
-signals (flags, highlights, bookmarks). It has two parts:
+The team console: an optional, password-protected web interface for managing a
+team of Pi agents. Chat with each agent, see who is working, waiting on
+subagents or idle, and what they have running, and get their reviews and
+highlights on a board. It was called `pi-web-ui` before 2026-12-04; see
+[Renamed from pi-web-ui](#renamed-from-pi-web-ui). It has two parts:
 
-- **Hub** (`pi-web-ui serve`): a long-lived server that serves the web app,
+- **Hub** (`pi-team-console serve`): a long-lived server that serves the web app,
   owns chat history, and talks to agents. It is not started by any Pi session.
 - **Bridge** (this package's Pi extension): loaded in each Pi session. It streams the conversation to the hub and
   injects prompts that arrive from the browser.
@@ -17,25 +19,25 @@ bridge does nothing on a machine without one.
 Run these from the repository root after `npm install`:
 
 ```bash
-./node_modules/.bin/pi-web-ui init --user arnab --name Arnab   # writes ~/.pi/agent/pi-web-ui/config.json (0600), prompts for a password
-./node_modules/.bin/pi-web-ui add-user johnny --name Johnny    # more users; re-run to change a password
-./node_modules/.bin/pi-web-ui serve                            # run the hub (use a service manager for a long-lived one)
+./node_modules/.bin/pi-team-console init --user arnab --name Arnab   # writes ~/.pi/agent/pi-team-console/config.json (0600), prompts for a password
+./node_modules/.bin/pi-team-console add-user johnny --name Johnny    # more users; re-run to change a password
+./node_modules/.bin/pi-team-console serve                            # run the hub (use a service manager for a long-lived one)
 ```
 
-Equivalent npm scripts: `npm run init --workspace=pi-web-ui -- --user arnab`,
-`npm run add-user --workspace=pi-web-ui -- johnny`, `npm run serve --workspace=pi-web-ui`.
+Equivalent npm scripts: `npm run init --workspace=pi-team-console -- --user arnab`,
+`npm run add-user --workspace=pi-team-console -- johnny`, `npm run serve --workspace=pi-team-console`.
 
-Do not run a bare `npx pi-web-ui` from outside the repository: the package is
-private, so npx would offer to download an unrelated package of that name from
-the public registry. The paths above never fall back to the registry.
-(`npm link --workspace=pi-web-ui` puts a bare `pi-web-ui` on your PATH, if you
+Do not run a bare `npx pi-team-console` from outside the repository: the package is
+private, so npx could offer to download a package of that name from the public
+registry. The paths above never fall back to the registry.
+(`npm link --workspace=pi-team-console` puts a bare `pi-team-console` on your PATH, if you
 want one.)
 
 `--password-stdin` reads the password from stdin for scripting. Passwords need
 at least 10 characters and are stored only as scrypt hashes.
 
 Every Pi session on the machine connects automatically once
-`~/.pi/agent/pi-web-ui/config.json` exists, so remotely created agents show up
+`~/.pi/agent/pi-team-console/config.json` exists, so remotely created agents show up
 with no per-project step. With no config the extension does nothing. Existing
 sessions pick it up on their next `/reload`.
 
@@ -56,8 +58,8 @@ sessions pick it up on their next `/reload`.
 
 ## Configuration
 
-`~/.pi/agent/pi-web-ui/config.json` (override the directory with
-`PI_WEB_UI_DIR`) is hand-edited and never written by the UI:
+`~/.pi/agent/pi-team-console/config.json` (override the directory with
+`PI_TEAM_CONSOLE_DIR`) is hand-edited and never written by the UI:
 
 ```json
 {
@@ -79,7 +81,7 @@ times the budget.
   marked `Secure`. The server reads no forwarded headers. It warns when bound
   to a non-loopback address with `secure: false`.
 - Reload without restarting: send the hub `SIGHUP` (`systemctl --user reload
-  pi-web-ui`). Users (added, removed, new password) and `history` take effect;
+  pi-team-console`). Users (added, removed, new password) and `history` take effect;
   a removed user or one with a new password is signed out everywhere. Changes
   to `server` need a restart and are reported. A config that fails to parse is
   rejected and the previous one stays in force.
@@ -209,12 +211,12 @@ space are ordinary text. Discord keeps its `!` commands.
 ## Running the hub as a service
 
 ```ini
-# ~/.config/systemd/user/pi-web-ui.service
+# ~/.config/systemd/user/pi-team-console.service
 [Unit]
 Description=Pi web UI hub
 
 [Service]
-ExecStart=/usr/bin/env node --experimental-strip-types --disable-warning=ExperimentalWarning /path/to/pi-arnab-extensions/packages/pi-web-ui/src/cli.ts serve
+ExecStart=/usr/bin/env node --experimental-strip-types --disable-warning=ExperimentalWarning /path/to/pi-arnab-extensions/packages/pi-team-console/src/cli.ts serve
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 
@@ -222,16 +224,35 @@ Restart=on-failure
 WantedBy=default.target
 ```
 
-Then `systemctl --user enable --now pi-web-ui`. A full Pi restart stops agents
+Then `systemctl --user enable --now pi-team-console`. A full Pi restart stops agents
 as usual; the hub keeps history and shows them offline until they reconnect.
 
 ## Development
 
 ```bash
-npm run check --workspace=pi-web-ui   # typecheck + tests
+npm run check --workspace=pi-team-console   # typecheck + tests
 ```
 
 The browser app in `web/` is plain ES modules with no build step; the hub
 serves `marked`, `dompurify` and `katex` from `node_modules` under `/vendor/`.
 The wire protocol is in `src/protocol.ts`; the browser mirrors it by hand, so
 change it additively.
+
+## Renamed from pi-web-ui
+
+The package, command and folder were renamed from `pi-web-ui` to
+`pi-team-console`. What changed and what did not:
+
+- Command: `pi-team-console` (was `pi-web-ui`). Config folder:
+  `~/.pi/agent/pi-team-console/` (was `~/.pi/agent/pi-web-ui/`). Environment
+  variable: `PI_TEAM_CONSOLE_DIR`; the old `PI_WEB_UI_DIR` still works.
+- A machine that still has the old folder and no new one keeps using the old
+  folder, so nothing breaks before you move it. To migrate, stop the hub, move
+  the folder, optionally leave a symlink under the old name so sessions that
+  have not been reloaded yet can still reach the hub, and start the hub again.
+- Not related to the npm packages `pi-web-ui` (a different product) or
+  `pi-team` (a multi-model task runner). This package is private and not
+  published.
+- Unchanged: the agent tools (`web_request_review`, `web_highlight`,
+  `web_list_users`, `web_send_image`) and the `/web start | stop | status`
+  command, which name the channel and not the package.
