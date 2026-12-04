@@ -6,7 +6,21 @@ export const KINDS = {
 	jobs: { icon: "🧵", one: "job", many: "jobs", count: "jobs", items: "jobItems" },
 	watches: { icon: "👀", one: "watcher", many: "watchers", count: "watches", items: "watchItems" },
 	subagents: { icon: "🤖", one: "subagent", many: "subagents", count: "subagents", items: "subagentItems" },
+	// The count is the open tasks (pending or in progress); the list also holds the latest completed ones.
+	tasks: { icon: "☑️", one: "open task", many: "open tasks", count: "tasks", items: "taskItems" },
 };
+
+// The same glyphs the pi-tasks terminal widget draws, so a task looks alike in both places.
+const TASK_GLYPH = { completed: "✔", in_progress: "◼", pending: "◻" };
+
+/** How many entries the kind has in all, which the list may not fully show. */
+function totalOf(agent, kind) {
+	return agent[KINDS[kind].count] + (kind === "tasks" ? agent.tasksDone ?? 0 : 0);
+}
+
+function taskMeta(item) {
+	return [item.blockedBy?.length ? `› blocked by ${item.blockedBy.map((id) => `#${id}`).join(", ")}` : "", item.owner].filter(Boolean);
+}
 
 export function itemsOf(agent, kind) {
 	return agent?.[KINDS[kind].items] ?? [];
@@ -33,6 +47,7 @@ export function elapsed(startedAt, now = Date.now()) {
 
 /** One plain-text line per item: name, then detail, how long it has run, tokens used. */
 export function itemText(item, now = Date.now()) {
+	if (item.subject) return [`${TASK_GLYPH[item.state] ?? "◻"} #${item.id} ${item.subject}`, ...taskMeta(item)].join(" ");
 	const parts = [item.name];
 	if (item.detail) parts.push(item.detail);
 	if (typeof item.startedAt === "number") parts.push(elapsed(item.startedAt, now));
@@ -45,7 +60,7 @@ export function titleFor(agent, kind, now = Date.now()) {
 	const items = itemsOf(agent, kind);
 	if (!items.length) return countText(agent, kind);
 	const lines = items.map((item) => itemText(item, now));
-	const more = agent[KINDS[kind].count] - items.length;
+	const more = totalOf(agent, kind) - items.length;
 	if (more > 0) lines.push(`…and ${more} more`);
 	return lines.join("\n");
 }
@@ -62,13 +77,18 @@ function listHtml(agent, kind, now) {
 	const items = itemsOf(agent, kind);
 	const rows = items
 		.map((item) => {
+			if (item.subject) {
+				const meta = taskMeta(item);
+				return `<li class="task ${esc(item.state)}"><span class="tglyph">${TASK_GLYPH[item.state] ?? "◻"}</span><span class="rname">#${esc(item.id)} ${esc(item.subject)}</span>${meta.length ? `<span class="rmeta">${esc(meta.join(" · "))}</span>` : ""}</li>`;
+			}
 			const indent = item.depth > 1 ? ` style="margin-left:${(Math.min(item.depth, 6) - 1) * 14}px"` : "";
 			const meta = [item.detail, typeof item.startedAt === "number" ? elapsed(item.startedAt, now) : "", item.tokens > 0 ? `${fmtTokens(item.tokens)} tokens` : ""].filter(Boolean);
 			return `<li${indent}><span class="rname">${esc(item.name)}</span>${meta.length ? `<span class="rmeta">${esc(meta.join(" · "))}</span>` : ""}</li>`;
 		})
 		.join("");
-	const more = agent[KINDS[kind].count] - items.length;
-	return `<div class="rhead"><b>${icon} Running ${many} (${agent[KINDS[kind].count]})</b><button class="rclose" title="Close">✕</button></div><ul>${rows}</ul>${more > 0 ? `<div class="rmore">…and ${more} more</div>` : ""}`;
+	const more = totalOf(agent, kind) - items.length;
+	const head = kind === "tasks" ? `Tasks (${agent.tasks} open · ${agent.tasksDone ?? 0} done)` : `Running ${many} (${agent[KINDS[kind].count]})`;
+	return `<div class="rhead"><b>${icon} ${head}</b><button class="rclose" title="Close">✕</button></div><ul>${rows}</ul>${more > 0 ? `<div class="rmore">…and ${more} more</div>` : ""}`;
 }
 
 export function renderRunlist() {

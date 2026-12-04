@@ -33,6 +33,7 @@ function row(a) {
 		a.jobs > 0 ? `<span class="chip" title="${esc(titleFor(a, "jobs"))}">🧵 ${a.jobs}</span>` : "",
 		a.watches > 0 ? `<span class="chip" title="${esc(titleFor(a, "watches"))}">👀 ${a.watches}</span>` : "",
 		a.subagents > 0 ? `<span class="chip" title="${esc(titleFor(a, "subagents"))}">🤖 ${a.subagents}</span>` : "",
+		a.tasks > 0 ? `<span class="chip" title="${esc(titleFor(a, "tasks"))}">☑️ ${a.tasks}</span>` : "",
 	].join("");
 	const cls = ["agent", a.key === store.selected ? "sel" : "", a.flags > 0 ? "flagged" : a.highlights > 0 ? "starred" : "", a.pinned ? "pinned" : "", a.muted ? "muted" : ""].join(" ");
 	return `<div class="${cls}" data-key="${esc(a.key)}">

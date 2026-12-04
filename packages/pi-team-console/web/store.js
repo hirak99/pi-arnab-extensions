@@ -1,7 +1,7 @@
 // Shared client state, WebSocket send helper, and a tiny event bus.
 
 export const store = {
-	/** Which status list is open under the status bar: "jobs", "watches", "subagents" or null. */
+	/** Which status list is open under the status bar: "jobs", "watches", "subagents", "tasks" or null. */
 	runOpen: null,
 	user: null,
 	agents: [],

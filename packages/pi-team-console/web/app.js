@@ -46,7 +46,7 @@ function renderStatus() {
 		else if (a.state === "waiting") pills.push(runPill(a, "subagents", "waiting", `◌ ${waitingText(a).replace(/^waiting/, "Waiting")}`));
 		else if (a.state === "idle") pills.push(`<span class="pill idle">● Idle${a.idleSince ? ` · ${esc(dur(a.idleSince))}` : ""}</span>`);
 		else pills.push('<span class="pill">● Offline</span>');
-		for (const kind of ["jobs", "watches", "subagents"]) {
+		for (const kind of ["jobs", "watches", "subagents", "tasks"]) {
 			if (a[KINDS[kind].count] > 0) pills.push(runPill(a, kind, "", `${KINDS[kind].icon} ${countText(a, kind)}`));
 		}
 		if (a.model) pills.push(`<span class="pill">${esc(a.model)}${a.thinking ? ` · thinking: ${esc(a.thinking)}` : ""}</span>`);

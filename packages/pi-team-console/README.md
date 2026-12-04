@@ -141,6 +141,18 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   "…and N more" beyond that. Watcher commands are never sent, only name, mode
   and interval. Jobs and watchers are named by the `pi-background-jobs` and
   `pi-watch` status APIs; subagents by the `subagents:*` events.
+- **Tasks**: a ☑️ pill ("N open tasks") and a sidebar chip count the agent's
+  open tasks (pending or in progress). Tapping the pill lists them: in progress
+  first, then pending (with `› blocked by #N` for open blockers and the owner),
+  then the latest completed ones struck through, up to 20, using the same glyphs
+  as the `pi-tasks` terminal widget. Tasks come from the
+  [`@tintinweb/pi-tasks`](https://www.npmjs.com/package/@tintinweb/pi-tasks)
+  plugin, which has no event for them, so the bridge reads the session file it
+  writes (`<cwd>/.pi/tasks/tasks-<session>.json`, or the one under
+  `~/.pi/agent/tasks/sessions/`, or the `PI_TASKS` override) when a `Task*` tool
+  ends, when a run starts or settles, and a second after a subagent ends. The
+  project-wide (`tasks.json`) and in-memory scopes are not shown. Without the
+  plugin nothing appears.
 - **Phones**: scrolling the chat down folds the header, status bar and tabs away
   and leaves a slim line with the agent's name, state and open reviews;
   scrolling up, reaching the top, or tapping the slim line brings them back.
