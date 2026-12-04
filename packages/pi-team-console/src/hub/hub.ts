@@ -30,6 +30,7 @@ import type {
 import { StatsRunner } from "./stats.ts";
 import type { RunSource } from "./stats.ts";
 import { PushInputError, PushService } from "./push.ts";
+import type { PushCategory } from "./push.ts";
 import type { PushSender } from "./push.ts";
 import { HubStore, STALE_AGENT_TTL_MS, cardPreviewOf, isValidAgentKey, previewOf, replyExcerpt } from "./store.ts";
 import type { RegistryAgent, RegistrySource } from "./registry.ts";
@@ -549,7 +550,8 @@ export class Hub {
 		const push = this.push;
 		if (!push) return this.json(res, 503, { error: "Notifications are not ready" });
 		if (path === "/api/push/key" && req.method === "GET") return this.json(res, 200, { publicKey: push.publicKey });
-		if ((path !== "/api/push/subscribe" && path !== "/api/push/unsubscribe") || req.method !== "POST") return this.json(res, 404, { error: "Not found" });
+		if (path === "/api/push/prefs" && req.method === "GET") return this.json(res, 200, { prefs: push.prefs(user.id) });
+		if (!["/api/push/subscribe", "/api/push/unsubscribe", "/api/push/prefs"].includes(path) || req.method !== "POST") return this.json(res, 404, { error: "Not found" });
 		if (!this.originOk(req, false)) return this.json(res, 403, { error: "Bad origin" });
 		if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return this.json(res, 415, { error: "Expected JSON" });
 		let body: unknown;
@@ -561,6 +563,7 @@ export class Hub {
 		if (!isRecord(body)) return this.json(res, 400, { error: "Invalid request" });
 		if (path === "/api/push/unsubscribe") return this.json(res, 200, { ok: true, removed: await push.remove(user.id, body.endpoint) });
 		try {
+			if (path === "/api/push/prefs") return this.json(res, 200, { ok: true, prefs: await push.setPrefs(user.id, body) });
 			await push.add(user.id, body.subscription);
 		} catch (error) {
 			if (error instanceof PushInputError) return this.json(res, 400, { error: error.message });
@@ -570,18 +573,29 @@ export class Hub {
 	}
 
 	/**
-	 * Tells the people a review request is for. Only users who have a subscription are touched; a muted agent stays
-	 * quiet. The push carries no message text: just that a review is waiting and which agent asked.
+	 * Tells the people a card is addressed to ("tagged"). Only users with a subscription are touched, and each person's
+	 * four switches (review or highlight, from agents they have or have not muted) decide. The push carries no
+	 * message text: just the kind of card and which agent posted it.
 	 */
-	private async notifyFlag(key: string, to: string[]): Promise<void> {
+	private async notifyCard(key: string, kind: "flag" | "highlight", to: string[]): Promise<void> {
 		const push = this.push;
 		if (!push) return;
 		const everyone = Object.keys(this.options.config.users);
 		const targets = to.includes("all") ? everyone : to.filter((id) => everyone.includes(id));
 		const name = this.store.alias(key) || this.registry.get(key)?.name || this.store.knownAgents()[key]?.name || key.slice(0, 8);
-		const payload = JSON.stringify({ v: 1, title: "Review needed", body: name, tag: `review-${key}`, agentKey: key });
+		const label = kind === "flag" ? "review" : "highlight";
+		const payload = JSON.stringify({
+			v: 1,
+			title: kind === "flag" ? "Review needed" : "Highlight",
+			body: name,
+			tag: `${label}-${key}`,
+			agentKey: key,
+			silent: this.options.config.push.silent,
+		});
 		for (const id of targets) {
-			if (push.count(id) === 0 || this.store.isMuted(id, key)) continue;
+			if (push.count(id) === 0) continue;
+			const category: PushCategory = this.store.isMuted(id, key) ? `${label}Muted` : label;
+			if (!push.prefs(id)[category]) continue;
 			await push.notify(id, payload, this.options.config.push.subject);
 		}
 	}
@@ -945,8 +959,7 @@ export class Hub {
 			to: recipients.ids,
 		});
 		this.broadcastMarks(key);
-		// Only review requests: highlights are information, not something waiting on a person.
-		if (request.kind === "flag") this.notifyFlag(key, recipients.ids).catch((error) => console.error("[pi-team-console] push failed:", error));
+		this.notifyCard(key, request.kind, recipients.ids).catch((error) => console.error("[pi-team-console] push failed:", error));
 		return { ok: true };
 	}
 

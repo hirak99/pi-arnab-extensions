@@ -1028,7 +1028,7 @@ test("push endpoints need a session and a same-origin request, validate the subs
 	}
 });
 
-test("a review request pings the users it is for who subscribed, unless they muted the agent; highlights never ping", async () => {
+test("a card pings the people it is addressed to who subscribed: the payload names the kind and agent, carries no text, and is silent by default", async () => {
 	const sent: Array<{ endpoint: string; payload: any; subject: string }> = [];
 	let wake: (() => void) | undefined;
 	const fx = await fixture(undefined, undefined, {
@@ -1042,34 +1042,125 @@ test("a review request pings the users it is for who subscribed, unless they mut
 			const check = () => (sent.length >= count ? resolve() : (wake = check));
 			check();
 		});
+	const who = (from: number) => sent.slice(from).map((p) => p.endpoint.split("/").pop());
 	try {
 		const arnabCookie = (await login(fx, "arnab")).cookie as string;
 		const johnnyCookie = (await login(fx, "johnny")).cookie as string;
 		await pushPost(fx, "/api/push/subscribe", arnabCookie, { subscription: fakeSubscription("arnab-phone") });
 		await pushPost(fx, "/api/push/subscribe", johnnyCookie, { subscription: fakeSubscription("johnny-phone") });
-		const arnab = await openBrowser(fx, arnabCookie);
 		const bridge = await openBridge(fx);
 
-		// A highlight is information, not a request: no push. The flag after it proves nothing was queued.
-		await postCard(bridge, "highlight", "Best run", "details", ["all"]);
 		await postCard(bridge, "flag", "Approve the spend", "A secret detail", ["arnab"]);
 		await nextPush(1);
-		assert.deepEqual(sent.map((p) => p.endpoint.split("/").pop()), ["arnab-phone"], "only the addressee, and only for the flag");
-		assert.deepEqual(sent[0]?.payload, { v: 1, title: "Review needed", body: "ML Engineer 1", tag: `review-${KEY}`, agentKey: KEY });
-		assert.equal(JSON.stringify(sent[0]).includes("Approve the spend") || JSON.stringify(sent[0]).includes("secret"), false, "no message text in the push");
+		assert.deepEqual(who(0), ["arnab-phone"], "only the addressee");
+		assert.deepEqual(sent[0]?.payload, { v: 1, title: "Review needed", body: "ML Engineer 1", tag: `review-${KEY}`, agentKey: KEY, silent: true });
 		assert.equal(sent[0]?.subject, "mailto:pi-team-console@example.invalid");
+
+		await postCard(bridge, "highlight", "Best run", "details nobody should see", ["johnny"]);
+		await nextPush(2);
+		assert.deepEqual(who(1), ["johnny-phone"]);
+		assert.deepEqual(sent[1]?.payload, { v: 1, title: "Highlight", body: "ML Engineer 1", tag: `highlight-${KEY}`, agentKey: KEY, silent: true });
+		assert.equal(/Approve the spend|secret|Best run|nobody/.test(JSON.stringify(sent)), false, "no card text in any push");
 
 		// "all" reaches both, in the order of the configured users.
 		await postCard(bridge, "flag", "Everyone look", undefined, ["all"]);
-		await nextPush(3);
-		assert.deepEqual(sent.slice(1).map((p) => p.endpoint.split("/").pop()), ["arnab-phone", "johnny-phone"]);
-
-		// Arnab muted the agent: he is skipped, Johnny is not. Johnny's push arriving proves Arnab's was decided before it.
-		arnab.send({ type: "mute", agentKey: KEY, on: true });
-		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.muted === true);
-		await postCard(bridge, "flag", "Muted for one", undefined, ["all"]);
 		await nextPush(4);
-		assert.deepEqual(sent.slice(3).map((p) => p.endpoint.split("/").pop()), ["johnny-phone"]);
+		assert.deepEqual(who(2), ["arnab-phone", "johnny-phone"]);
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("each of the four switches decides its own category: kind of card, from an agent the person has or has not muted", async () => {
+	const sent: string[] = [];
+	let wake: (() => void) | undefined;
+	const fx = await fixture(undefined, undefined, {
+		pushSend: async (sub, payload) => {
+			sent.push(`${sub.endpoint.split("/").pop()}|${JSON.parse(payload).title}`);
+			wake?.();
+		},
+	});
+	const until = (count: number): Promise<void> =>
+		new Promise((resolve) => {
+			const check = () => (sent.length >= count ? resolve() : (wake = check));
+			check();
+		});
+	try {
+		const hub = fx.hub as any;
+		await pushPost(fx, "/api/push/subscribe", (await login(fx, "arnab")).cookie as string, { subscription: fakeSubscription("arnab-phone") });
+		await pushPost(fx, "/api/push/subscribe", (await login(fx, "johnny")).cookie as string, { subscription: fakeSubscription("johnny-phone") });
+		const bridge = await openBridge(fx);
+		let n = 0;
+		// Johnny always has every switch on and is addressed second, so his push arriving proves Arnab's was already decided.
+		for (const kind of ["flag", "highlight"] as const) {
+			for (const muted of [false, true]) {
+				for (const on of [true, false]) {
+					const category = `${kind === "flag" ? "review" : "highlight"}${muted ? "Muted" : ""}`;
+					const label = `${category} ${on ? "on" : "off"}`;
+					hub.store.setMuted("arnab", KEY, muted);
+					await hub.push.setPrefs("arnab", { review: true, reviewMuted: true, highlight: true, highlightMuted: true });
+					await hub.push.setPrefs("arnab", { [category]: on });
+					const before = sent.length;
+					await postCard(bridge, kind, `card ${++n}`, undefined, ["arnab", "johnny"]);
+					await until(before + (on ? 2 : 1));
+					assert.deepEqual(sent.slice(before).map((entry) => entry.split("|")[0]), on ? ["arnab-phone", "johnny-phone"] : ["johnny-phone"], label);
+				}
+			}
+		}
+		assert.equal(n, 8);
+
+		// Switching every category off silences Arnab entirely, and a card for someone else never reached him anyway.
+		for (const category of ["review", "reviewMuted", "highlight", "highlightMuted"]) await hub.push.setPrefs("arnab", { [category]: false });
+		const before = sent.length;
+		await postCard(bridge, "flag", "just Johnny", undefined, ["johnny"]);
+		await postCard(bridge, "flag", "both", undefined, ["all"]);
+		await until(before + 2);
+		assert.deepEqual(sent.slice(before).map((entry) => entry.split("|")[0]), ["johnny-phone", "johnny-phone"]);
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("the notification switches are read and changed over an authenticated, same-origin, validated endpoint, one set per person", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = (await login(fx, "arnab")).cookie as string;
+		const johnny = (await login(fx, "johnny")).cookie as string;
+		const get = async (cookie?: string) => fetch(`${fx.base}/api/push/prefs`, { headers: cookie ? { Cookie: cookie } : {} });
+		assert.equal((await get()).status, 401);
+		assert.deepEqual(await (await get(arnab)).json(), { prefs: { review: true, reviewMuted: true, highlight: true, highlightMuted: true } });
+
+		assert.equal((await pushPost(fx, "/api/push/prefs", undefined, { highlight: false })).status, 401);
+		assert.equal((await pushPost(fx, "/api/push/prefs", arnab, { highlight: false }, { Origin: "https://evil.example" })).status, 403);
+		const changed = await pushPost(fx, "/api/push/prefs", arnab, { highlight: false, reviewMuted: false });
+		assert.deepEqual(changed.body, { ok: true, prefs: { review: true, reviewMuted: false, highlight: false, highlightMuted: true } });
+		assert.deepEqual((await (await get(arnab)).json()).prefs.highlight, false);
+		assert.deepEqual((await (await get(johnny)).json()).prefs.highlight, true, "Johnny's switches are his own");
+
+		for (const bad of [{ shout: true }, { review: "yes" }, { review: 1 }, [], "x"]) {
+			assert.equal((await pushPost(fx, "/api/push/prefs", arnab, bad)).status, 400, JSON.stringify(bad));
+		}
+		assert.deepEqual((await (await get(arnab)).json()).prefs.review, true, "a refused change applies nothing");
+		assert.equal((await pushPost(fx, "/api/push/prefs", arnab, { review: true, shout: true })).status, 400);
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("push.silent false makes the pushes audible", async () => {
+	let deliver: ((payload: any) => void) | undefined;
+	const delivered = new Promise<any>((resolve) => (deliver = resolve));
+	const fx = await fixture(undefined, undefined, {
+		push: { subject: "mailto:ops@team.example", silent: false },
+		pushSend: async (_sub, body, vapid) => deliver?.({ ...JSON.parse(body), subject: vapid.subject }),
+	});
+	try {
+		await pushPost(fx, "/api/push/subscribe", (await login(fx, "arnab")).cookie as string, { subscription: fakeSubscription("a") });
+		const bridge = await openBridge(fx);
+		await postCard(bridge, "flag", "x", undefined, ["arnab"]);
+		const payload = await delivered;
+		assert.equal(payload.silent, false);
+		assert.equal(payload.subject, "mailto:ops@team.example");
 	} finally {
 		await fx.cleanup();
 	}

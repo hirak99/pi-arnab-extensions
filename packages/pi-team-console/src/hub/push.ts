@@ -7,6 +7,12 @@ import * as webpush from "web-push";
 export const PUSH_HOST_SUFFIXES = [".push.services.mozilla.com", "fcm.googleapis.com", ".push.apple.com", ".notify.windows.com"];
 
 export const MAX_SUBSCRIPTIONS_PER_USER = 5;
+
+/** What a person can be notified about: a card kind, from agents they have or have not muted. */
+export const PUSH_CATEGORIES = ["review", "reviewMuted", "highlight", "highlightMuted"] as const;
+export type PushCategory = (typeof PUSH_CATEGORIES)[number];
+export type PushPrefs = Record<PushCategory, boolean>;
+export const DEFAULT_PUSH_PREFS: PushPrefs = { review: true, reviewMuted: true, highlight: true, highlightMuted: true };
 const SEND_TIMEOUT_MS = 10_000;
 const PUSH_TTL_SECONDS = 12 * 3600;
 
@@ -28,17 +34,18 @@ export interface Vapid {
 }
 
 /** Sends one encrypted push. Throws an error with `statusCode` when the push service refuses. */
-export type PushSender = (subscription: { endpoint: string; keys: PushKeys }, payload: string, vapid: Vapid) => Promise<void>;
+export type PushSender = (subscription: { endpoint: string; keys: PushKeys }, payload: string, vapid: Vapid) => Promise<number | void>;
 
 export class PushInputError extends Error {}
 
 const defaultSender: PushSender = async (subscription, payload, vapid) => {
-	await webpush.sendNotification(subscription, payload, {
+	const response = await webpush.sendNotification(subscription, payload, {
 		vapidDetails: { subject: vapid.subject, publicKey: vapid.publicKey, privateKey: vapid.privateKey },
 		TTL: PUSH_TTL_SECONDS,
 		urgency: "normal",
 		timeout: SEND_TIMEOUT_MS,
 	});
+	return response.statusCode;
 };
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
@@ -75,6 +82,8 @@ export function parseSubscription(raw: unknown, hostSuffixes: readonly string[] 
 interface PersistedPush {
 	vapid: { publicKey: string; privateKey: string };
 	subscriptions: Record<string, PushSubscriptionRecord[]>;
+	/** Only what a person changed; everything else follows the defaults. */
+	prefs?: Record<string, Partial<PushPrefs>>;
 }
 
 /**
@@ -100,7 +109,11 @@ export class PushService {
 		try {
 			const raw = JSON.parse(await readFile(file, "utf8")) as Partial<PersistedPush>;
 			if (typeof raw.vapid?.publicKey === "string" && typeof raw.vapid.privateKey === "string") {
-				state = { vapid: raw.vapid, subscriptions: raw.subscriptions && typeof raw.subscriptions === "object" ? raw.subscriptions : {} };
+				state = {
+					vapid: raw.vapid,
+					subscriptions: raw.subscriptions && typeof raw.subscriptions === "object" ? raw.subscriptions : {},
+					prefs: raw.prefs && typeof raw.prefs === "object" ? raw.prefs : {},
+				};
 			}
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
@@ -114,6 +127,28 @@ export class PushService {
 
 	get publicKey(): string {
 		return this.state.vapid.publicKey;
+	}
+
+	/** A person's notification switches, defaults filled in. */
+	prefs(user: string): PushPrefs {
+		const stored = this.state.prefs?.[user] ?? {};
+		const result = { ...DEFAULT_PUSH_PREFS };
+		for (const category of PUSH_CATEGORIES) if (typeof stored[category] === "boolean") result[category] = stored[category] as boolean;
+		return result;
+	}
+
+	/** Changes some of a person's switches. Unknown names and non-boolean values are refused as a whole. */
+	async setPrefs(user: string, raw: unknown): Promise<PushPrefs> {
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new PushInputError("prefs must be an object");
+		const changes: Partial<PushPrefs> = {};
+		for (const [name, value] of Object.entries(raw)) {
+			if (!(PUSH_CATEGORIES as readonly string[]).includes(name)) throw new PushInputError(`unknown notification switch "${name.slice(0, 40)}"`);
+			if (typeof value !== "boolean") throw new PushInputError(`${name} must be true or false`);
+			changes[name as PushCategory] = value;
+		}
+		this.state.prefs = { ...this.state.prefs, [user]: { ...this.state.prefs?.[user], ...changes } };
+		await this.save();
+		return this.prefs(user);
 	}
 
 	count(user: string): number {
@@ -144,8 +179,9 @@ export class PushService {
 
 	/** Forgets all of a user's subscriptions (a removed user). */
 	async removeUser(user: string): Promise<void> {
-		if (!this.state.subscriptions[user]) return;
+		if (!this.state.subscriptions[user] && !this.state.prefs?.[user]) return;
 		delete this.state.subscriptions[user];
+		if (this.state.prefs) delete this.state.prefs[user];
 		await this.save();
 	}
 
@@ -159,8 +195,10 @@ export class PushService {
 		let removed = 0;
 		for (const entry of [...(this.state.subscriptions[user] ?? [])]) {
 			try {
-				await this.sender({ endpoint: entry.endpoint, keys: entry.keys }, payload, vapid);
+				const accepted = await this.sender({ endpoint: entry.endpoint, keys: entry.keys }, payload, vapid);
 				sent += 1;
+				// Review requests are rare, so one line each is cheap and shows what the push service answered.
+				console.error(`[pi-team-console] push to ${user} accepted${accepted ? ` (HTTP ${accepted})` : ""}`);
 			} catch (error) {
 				const status = (error as { statusCode?: number }).statusCode;
 				if (status === 404 || status === 410) {

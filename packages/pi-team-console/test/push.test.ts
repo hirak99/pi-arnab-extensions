@@ -122,3 +122,23 @@ test("the real sender builds an encrypted, VAPID-signed request for the browser'
 		await cleanup();
 	}
 });
+
+test("switches default to on, change one at a time, reject bad input whole, persist, and go with a removed user", async () => {
+	const { file, svc, cleanup } = await service();
+	try {
+		assert.deepEqual(svc.prefs("arnab"), { review: true, reviewMuted: true, highlight: true, highlightMuted: true });
+		assert.deepEqual(await svc.setPrefs("arnab", { highlight: false }), { review: true, reviewMuted: true, highlight: false, highlightMuted: true });
+		assert.deepEqual(await svc.setPrefs("arnab", { reviewMuted: false }), { review: true, reviewMuted: false, highlight: false, highlightMuted: true }, "earlier changes stay");
+		await assert.rejects(svc.setPrefs("arnab", { review: false, nope: true }), PushInputError);
+		await assert.rejects(svc.setPrefs("arnab", { review: "false" }), PushInputError);
+		await assert.rejects(svc.setPrefs("arnab", null), PushInputError);
+		assert.equal(svc.prefs("arnab").review, true, "a refused change applied nothing, not even its valid part");
+		assert.equal(svc.prefs("johnny").highlight, true);
+		const again = await PushService.open(file);
+		assert.deepEqual(again.prefs("arnab"), { review: true, reviewMuted: false, highlight: false, highlightMuted: true });
+		await again.removeUser("arnab");
+		assert.equal(again.prefs("arnab").highlight, true, "back to the defaults");
+	} finally {
+		await cleanup();
+	}
+});

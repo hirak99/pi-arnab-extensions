@@ -184,3 +184,9 @@ test("push.subject must be a mailto: or https: URL and defaults to a placeholder
 	}
 	assert.throws(() => parseConfig({ push: [] }), /push must be an object/);
 });
+
+test("push.silent defaults to true and must be a boolean", () => {
+	assert.equal(parseConfig({}).push.silent, true);
+	assert.equal(parseConfig({ push: { silent: false } }).push.silent, false);
+	assert.throws(() => parseConfig({ push: { silent: "no" } }), /push.silent/);
+});

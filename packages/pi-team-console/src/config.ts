@@ -44,7 +44,7 @@ export interface ConsoleConfig {
 	 * Web Push (phone and desktop notifications for review requests). `subject` identifies this server to
 	 * the push services: a `mailto:` or `https:` URL. It is sent to them with every push, so use a role address.
 	 */
-	push: { subject: string };
+	push: { subject: string; /** Pushes arrive without sound or vibration. */ silent: boolean };
 }
 
 export const DEFAULT_CONFIG: ConsoleConfig = {
@@ -52,7 +52,7 @@ export const DEFAULT_CONFIG: ConsoleConfig = {
 	users: {},
 	history: { maxMessagesPerAgent: 2000 },
 	serverStats: { sources: [] },
-	push: { subject: "mailto:pi-team-console@example.invalid" },
+	push: { subject: "mailto:pi-team-console@example.invalid", silent: true },
 };
 
 /**
@@ -151,7 +151,9 @@ function parsePush(raw: unknown): ConsoleConfig["push"] {
 	if (typeof subject !== "string" || subject.length > 200 || !/^(mailto:[^\s@]+@[^\s@]+|https:\/\/[^\s/]+\S*)$/.test(subject)) {
 		throw new ConfigError("push.subject must be a mailto: or https: URL");
 	}
-	return { subject };
+	const silent = raw.silent ?? DEFAULT_CONFIG.push.silent;
+	if (typeof silent !== "boolean") throw new ConfigError("push.silent must be true or false");
+	return { subject, silent };
 }
 
 const STAT_ID = /^[a-z0-9_-]{1,32}$/;
