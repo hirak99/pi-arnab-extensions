@@ -174,3 +174,13 @@ test("serverStats validation: bounds, one of command or builtin, absolute comman
 	assert.throws(() => parseConfig({ serverStats: { sources: pinned } }), /at most 3 stats sources may be pinned/);
 	assert.equal(parseConfig({ serverStats: { sources: pinned.slice(0, 3) } }).serverStats.sources.length, 3);
 });
+
+test("push.subject must be a mailto: or https: URL and defaults to a placeholder", () => {
+	assert.equal(parseConfig({}).push.subject, "mailto:pi-team-console@example.invalid");
+	assert.equal(parseConfig({ push: { subject: "mailto:ops@team.example" } }).push.subject, "mailto:ops@team.example");
+	assert.equal(parseConfig({ push: { subject: "https://team.example/contact" } }).push.subject, "https://team.example/contact");
+	for (const subject of ["ops@team.example", "http://team.example", "mailto:", "javascript:alert(1)", 5, "mailto:a b@c.d"]) {
+		assert.throws(() => parseConfig({ push: { subject } }), /push.subject/, String(subject));
+	}
+	assert.throws(() => parseConfig({ push: [] }), /push must be an object/);
+});

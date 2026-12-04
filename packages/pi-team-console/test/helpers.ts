@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createECDH, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -171,3 +172,13 @@ export async function openBridge(fx: Fixture, key = KEY, status: Record<string, 
 export const agentsMsg = (m: HubToBrowser): m is Extract<HubToBrowser, { type: "agents" }> => m.type === "agents";
 export const agentOf = (m: Extract<HubToBrowser, { type: "agents" }>, key = KEY): AgentSummary | undefined => m.agents.find((a) => a.key === key);
 
+
+/** A PushSubscription as a browser reports it (real P-256 key material), on a Mozilla endpoint. */
+export function fakeSubscription(id = "a1"): { endpoint: string; keys: { p256dh: string; auth: string } } {
+	const ecdh = createECDH("prime256v1");
+	ecdh.generateKeys();
+	return {
+		endpoint: `https://updates.push.services.mozilla.com/wpush/v2/${id}`,
+		keys: { p256dh: ecdh.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") },
+	};
+}

@@ -40,6 +40,11 @@ export interface ConsoleConfig {
 	history: { maxMessagesPerAgent: number };
 	/** Server stats shown to every user; see the README. Empty by default. */
 	serverStats: { sources: StatSourceConfig[] };
+	/**
+	 * Web Push (phone and desktop notifications for review requests). `subject` identifies this server to
+	 * the push services: a `mailto:` or `https:` URL. It is sent to them with every push, so use a role address.
+	 */
+	push: { subject: string };
 }
 
 export const DEFAULT_CONFIG: ConsoleConfig = {
@@ -47,6 +52,7 @@ export const DEFAULT_CONFIG: ConsoleConfig = {
 	users: {},
 	history: { maxMessagesPerAgent: 2000 },
 	serverStats: { sources: [] },
+	push: { subject: "mailto:pi-team-console@example.invalid" },
 };
 
 /**
@@ -72,6 +78,8 @@ export interface ConsolePaths {
 	images: string;
 	stateFile: string;
 	sessionsFile: string;
+	/** Web Push keys and subscriptions (the private key is in here: owner-only). */
+	pushFile: string;
 }
 
 export function consolePaths(dir: string): ConsolePaths {
@@ -85,6 +93,7 @@ export function consolePaths(dir: string): ConsolePaths {
 		images: join(state, "images"),
 		stateFile: join(state, "state.json"),
 		sessionsFile: join(state, "sessions.json"),
+		pushFile: join(state, "push.json"),
 	};
 }
 
@@ -132,7 +141,17 @@ export function parseConfig(raw: unknown): ConsoleConfig {
 	if (typeof max !== "number" || !Number.isInteger(max) || max < 50 || max > 100_000) {
 		throw new ConfigError("history.maxMessagesPerAgent must be an integer from 50 to 100000");
 	}
-	return { server: { host: host.trim(), port, secure }, users, history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats) };
+	return { server: { host: host.trim(), port, secure }, users, history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push) };
+}
+
+function parsePush(raw: unknown): ConsoleConfig["push"] {
+	if (raw === undefined) return { ...DEFAULT_CONFIG.push };
+	if (!isRecord(raw)) throw new ConfigError("push must be an object");
+	const subject = raw.subject ?? DEFAULT_CONFIG.push.subject;
+	if (typeof subject !== "string" || subject.length > 200 || !/^(mailto:[^\s@]+@[^\s@]+|https:\/\/[^\s/]+\S*)$/.test(subject)) {
+		throw new ConfigError("push.subject must be a mailto: or https: URL");
+	}
+	return { subject };
 }
 
 const STAT_ID = /^[a-z0-9_-]{1,32}$/;

@@ -29,6 +29,8 @@ import type {
 } from "../protocol.ts";
 import { StatsRunner } from "./stats.ts";
 import type { RunSource } from "./stats.ts";
+import { PushInputError, PushService } from "./push.ts";
+import type { PushSender } from "./push.ts";
 import { HubStore, STALE_AGENT_TTL_MS, cardPreviewOf, isValidAgentKey, previewOf, replyExcerpt } from "./store.ts";
 import type { RegistryAgent, RegistrySource } from "./registry.ts";
 
@@ -59,6 +61,7 @@ const CONTENT_TYPES: Record<string, string> = {
 	".ttf": "font/ttf",
 	".svg": "image/svg+xml",
 	".png": "image/png",
+	".webmanifest": "application/manifest+json",
 	".ico": "image/x-icon",
 };
 
@@ -85,6 +88,10 @@ export interface HubOptions {
 	fontsDir?: string;
 	/** Reads a stats source; tests inject a fake. */
 	statsRun?: RunSource;
+	/** Sends a Web Push; tests inject a fake. */
+	pushSend?: PushSender;
+	/** Push service host suffixes a subscription may use; tests add a local one. */
+	pushHosts?: readonly string[];
 }
 
 interface LiveAgent {
@@ -212,6 +219,7 @@ export class Hub {
 	private bridgeTails = new Map<WebSocket, Promise<void>>();
 	private stopped = false;
 	private stats: StatsRunner;
+	private push: PushService | undefined;
 
 	constructor(options: HubOptions) {
 		this.options = options;
@@ -255,6 +263,10 @@ export class Hub {
 
 	async start(): Promise<void> {
 		await this.store.load();
+		this.push = await PushService.open(this.options.paths.pushFile, {
+			...(this.options.pushSend ? { sender: this.options.pushSend } : {}),
+			...(this.options.pushHosts ? { hostSuffixes: this.options.pushHosts } : {}),
+		});
 		this.store.pruneCleared(Object.keys(this.options.config.users));
 		await this.sessions.load();
 		await this.refreshRegistry();
@@ -335,6 +347,7 @@ export class Hub {
 			this.stats.setViewers(this.browsers.size);
 			this.broadcastStats();
 		}
+		for (const id of removed) await this.push?.removeUser(id);
 		for (const id of [...removed, ...passwordChanged]) {
 			await this.sessions.destroyUser(id);
 			for (const browser of this.browsers) if (browser.user.id === id) browser.ws.close(4003, "signed out");
@@ -509,6 +522,7 @@ export class Hub {
 			const user = this.authenticate(req);
 			return user ? this.json(res, 200, { user }) : this.json(res, 401, { error: "Not signed in" });
 		}
+		if (path.startsWith("/api/push/")) return this.pushApi(path, req, res);
 		if (path.startsWith("/api/image/") && req.method === "GET") {
 			if (!this.authenticate(req)) return this.json(res, 401, { error: "Not signed in" });
 			const image = await this.store.readImage(path.slice("/api/image/".length));
@@ -526,6 +540,50 @@ export class Hub {
 		if (path.startsWith("/api/")) return this.json(res, 404, { error: "Not found" });
 		if (req.method !== "GET" && req.method !== "HEAD") return this.json(res, 405, { error: "Method not allowed" });
 		return this.serveStatic(path, req, res);
+	}
+
+	/** Web Push: the public key and the signed-in user's own subscriptions. */
+	private async pushApi(path: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+		const user = this.authenticate(req);
+		if (!user) return this.json(res, 401, { error: "Not signed in" });
+		const push = this.push;
+		if (!push) return this.json(res, 503, { error: "Notifications are not ready" });
+		if (path === "/api/push/key" && req.method === "GET") return this.json(res, 200, { publicKey: push.publicKey });
+		if ((path !== "/api/push/subscribe" && path !== "/api/push/unsubscribe") || req.method !== "POST") return this.json(res, 404, { error: "Not found" });
+		if (!this.originOk(req, false)) return this.json(res, 403, { error: "Bad origin" });
+		if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return this.json(res, 415, { error: "Expected JSON" });
+		let body: unknown;
+		try {
+			body = JSON.parse(await this.readBody(req));
+		} catch {
+			return this.json(res, 400, { error: "Invalid request" });
+		}
+		if (!isRecord(body)) return this.json(res, 400, { error: "Invalid request" });
+		if (path === "/api/push/unsubscribe") return this.json(res, 200, { ok: true, removed: await push.remove(user.id, body.endpoint) });
+		try {
+			await push.add(user.id, body.subscription);
+		} catch (error) {
+			if (error instanceof PushInputError) return this.json(res, 400, { error: error.message });
+			throw error;
+		}
+		return this.json(res, 200, { ok: true });
+	}
+
+	/**
+	 * Tells the people a review request is for. Only users who have a subscription are touched; a muted agent stays
+	 * quiet. The push carries no message text: just that a review is waiting and which agent asked.
+	 */
+	private async notifyFlag(key: string, to: string[]): Promise<void> {
+		const push = this.push;
+		if (!push) return;
+		const everyone = Object.keys(this.options.config.users);
+		const targets = to.includes("all") ? everyone : to.filter((id) => everyone.includes(id));
+		const name = this.store.alias(key) || this.registry.get(key)?.name || this.store.knownAgents()[key]?.name || key.slice(0, 8);
+		const payload = JSON.stringify({ v: 1, title: "Review needed", body: name, tag: `review-${key}`, agentKey: key });
+		for (const id of targets) {
+			if (push.count(id) === 0 || this.store.isMuted(id, key)) continue;
+			await push.notify(id, payload, this.options.config.push.subject);
+		}
 	}
 
 	private async login(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -887,6 +945,8 @@ export class Hub {
 			to: recipients.ids,
 		});
 		this.broadcastMarks(key);
+		// Only review requests: highlights are information, not something waiting on a person.
+		if (request.kind === "flag") this.notifyFlag(key, recipients.ids).catch((error) => console.error("[pi-team-console] push failed:", error));
 		return { ok: true };
 	}
 

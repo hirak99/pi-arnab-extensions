@@ -13,7 +13,7 @@ import { DEFAULT_CONFIG, consolePaths } from "../src/config.ts";
 import type { ConsoleConfig } from "../src/config.ts";
 import { Hub } from "../src/hub/hub.ts";
 import type { BridgeToHub, ChatMessage, HubToBridge, HubToBrowser, Mark } from "../src/protocol.ts";
-import { KEY, KEY2, PNG, agentOf, agentsMsg, fixture, login, openBridge, openBrowser } from "./helpers.ts";
+import { KEY, KEY2, PNG, agentOf, agentsMsg, fakeSubscription, fixture, login, openBridge, openBrowser } from "./helpers.ts";
 import type { Fixture } from "./helpers.ts";
 
 test("login sets a hardened cookie, throttles brute force, and logout revokes the session", async () => {
@@ -984,6 +984,130 @@ test("reloading the config swaps the stats sources: viewers get the new list at 
 		const none = arnab.next((m) => statsOf(m) && m.sources.length === 0, "emptied list");
 		await fx.hub.reloadConfig({ ...current, serverStats: { sources: [] } });
 		await none;
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+// ── Web Push ───────────────────────────────────────────────────────────────────
+
+async function pushPost(fx: Fixture, path: string, cookie: string | undefined, body: unknown, headers: Record<string, string> = {}) {
+	const res = await fetch(`${fx.base}${path}`, {
+		method: "POST",
+		headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}), ...headers },
+		body: JSON.stringify(body),
+	});
+	return { status: res.status, body: (await res.json()) as any };
+}
+
+test("push endpoints need a session and a same-origin request, validate the subscription, and keep users apart", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = (await login(fx, "arnab")).cookie as string;
+		const johnny = (await login(fx, "johnny")).cookie as string;
+		assert.equal((await fetch(`${fx.base}/api/push/key`)).status, 401);
+		assert.equal((await pushPost(fx, "/api/push/subscribe", undefined, { subscription: fakeSubscription() })).status, 401);
+		const key = await (await fetch(`${fx.base}/api/push/key`, { headers: { Cookie: arnab } })).json();
+		assert.match(key.publicKey, /^[A-Za-z0-9_-]{80,100}$/);
+
+		const sub = fakeSubscription("phone");
+		assert.equal((await pushPost(fx, "/api/push/subscribe", arnab, { subscription: sub }, { Origin: "https://evil.example" })).status, 403);
+		assert.equal((await pushPost(fx, "/api/push/subscribe", arnab, { subscription: { ...sub, endpoint: "https://169.254.169.254/x" } })).status, 400);
+		const wrongType = await fetch(`${fx.base}/api/push/subscribe`, { method: "POST", headers: { "Content-Type": "text/plain", Cookie: arnab }, body: "x" });
+		assert.equal(wrongType.status, 415);
+		assert.equal((await pushPost(fx, "/api/push/subscribe", arnab, { subscription: sub })).status, 200);
+		assert.equal((fx.hub as any).push.count("arnab"), 1);
+
+		// Another user cannot remove it; its owner can.
+		assert.deepEqual((await pushPost(fx, "/api/push/unsubscribe", johnny, { endpoint: sub.endpoint })).body, { ok: true, removed: false });
+		assert.equal((fx.hub as any).push.count("arnab"), 1);
+		assert.deepEqual((await pushPost(fx, "/api/push/unsubscribe", arnab, { endpoint: sub.endpoint })).body, { ok: true, removed: true });
+		assert.equal((await fetch(`${fx.base}/api/push/other`, { headers: { Cookie: arnab } })).status, 404);
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("a review request pings the users it is for who subscribed, unless they muted the agent; highlights never ping", async () => {
+	const sent: Array<{ endpoint: string; payload: any; subject: string }> = [];
+	let wake: (() => void) | undefined;
+	const fx = await fixture(undefined, undefined, {
+		pushSend: async (sub, payload, vapid) => {
+			sent.push({ endpoint: sub.endpoint, payload: JSON.parse(payload), subject: vapid.subject });
+			wake?.();
+		},
+	});
+	const nextPush = (count: number): Promise<void> =>
+		new Promise((resolve) => {
+			const check = () => (sent.length >= count ? resolve() : (wake = check));
+			check();
+		});
+	try {
+		const arnabCookie = (await login(fx, "arnab")).cookie as string;
+		const johnnyCookie = (await login(fx, "johnny")).cookie as string;
+		await pushPost(fx, "/api/push/subscribe", arnabCookie, { subscription: fakeSubscription("arnab-phone") });
+		await pushPost(fx, "/api/push/subscribe", johnnyCookie, { subscription: fakeSubscription("johnny-phone") });
+		const arnab = await openBrowser(fx, arnabCookie);
+		const bridge = await openBridge(fx);
+
+		// A highlight is information, not a request: no push. The flag after it proves nothing was queued.
+		await postCard(bridge, "highlight", "Best run", "details", ["all"]);
+		await postCard(bridge, "flag", "Approve the spend", "A secret detail", ["arnab"]);
+		await nextPush(1);
+		assert.deepEqual(sent.map((p) => p.endpoint.split("/").pop()), ["arnab-phone"], "only the addressee, and only for the flag");
+		assert.deepEqual(sent[0]?.payload, { v: 1, title: "Review needed", body: "ML Engineer 1", tag: `review-${KEY}`, agentKey: KEY });
+		assert.equal(JSON.stringify(sent[0]).includes("Approve the spend") || JSON.stringify(sent[0]).includes("secret"), false, "no message text in the push");
+		assert.equal(sent[0]?.subject, "mailto:pi-team-console@example.invalid");
+
+		// "all" reaches both, in the order of the configured users.
+		await postCard(bridge, "flag", "Everyone look", undefined, ["all"]);
+		await nextPush(3);
+		assert.deepEqual(sent.slice(1).map((p) => p.endpoint.split("/").pop()), ["arnab-phone", "johnny-phone"]);
+
+		// Arnab muted the agent: he is skipped, Johnny is not. Johnny's push arriving proves Arnab's was decided before it.
+		arnab.send({ type: "mute", agentKey: KEY, on: true });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.muted === true);
+		await postCard(bridge, "flag", "Muted for one", undefined, ["all"]);
+		await nextPush(4);
+		assert.deepEqual(sent.slice(3).map((p) => p.endpoint.split("/").pop()), ["johnny-phone"]);
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("a push service that fails never fails or delays the card", async () => {
+	let attempts = 0;
+	let wake: (() => void) | undefined;
+	const fx = await fixture(undefined, undefined, {
+		pushSend: async () => {
+			attempts += 1;
+			wake?.();
+			throw Object.assign(new Error("HTTP 503"), { statusCode: 503 });
+		},
+	});
+	try {
+		const cookie = (await login(fx, "arnab")).cookie as string;
+		await pushPost(fx, "/api/push/subscribe", cookie, { subscription: fakeSubscription("flaky") });
+		const bridge = await openBridge(fx);
+		const attempted = new Promise<void>((resolve) => (wake = resolve));
+		await postCard(bridge, "flag", "Still posted", undefined, ["arnab"]); // asserts ok: true
+		await attempted;
+		assert.equal(attempts, 1);
+		assert.equal((fx.hub as any).push.count("arnab"), 1, "a 503 does not delete the subscription");
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("removing a user from the config forgets their subscriptions", async () => {
+	const fx = await fixture();
+	try {
+		const cookie = (await login(fx, "johnny")).cookie as string;
+		await pushPost(fx, "/api/push/subscribe", cookie, { subscription: fakeSubscription("j") });
+		assert.equal((fx.hub as any).push.count("johnny"), 1);
+		const current = (fx.hub as any).options.config as ConsoleConfig;
+		await fx.hub.reloadConfig({ ...current, users: { arnab: current.users.arnab as ConsoleConfig["users"][string] } });
+		assert.equal((fx.hub as any).push.count("johnny"), 0);
 	} finally {
 		await fx.cleanup();
 	}
