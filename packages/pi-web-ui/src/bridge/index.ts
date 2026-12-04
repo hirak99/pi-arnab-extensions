@@ -44,6 +44,18 @@ const WEB_COMMANDS = createControlCommands({
 	include: ["help", "model", "thinking", "reload", "compact", "interrupt"],
 });
 
+/**
+ * Agents kept writing the card's content again as an ordinary reply right after the call (in a
+ * measured session, 7 of 9 cards were followed by a text sharing 40 to 70 percent of the card's
+ * words), so the rule says what the card is, what to put in it and what the reply may be.
+ */
+const CARD_IS_THE_MESSAGE =
+	"The card IS your message: the person reads its title and details right in the chat. Put everything you want them to read in `details`, " +
+	"and after this call write at most one short line (for example what you will do next), or nothing. " +
+	"Do not restate, summarize or continue the card's content in a following message, even in other words, and do not explain how tagging works to them.";
+const CARD_GUIDELINE =
+	"web_highlight and web_request_review post a card that is itself a chat message. Put the full content in the card; afterwards write at most one short line, and never restate or summarize the card.";
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyCtx = any;
 
@@ -449,21 +461,18 @@ export default function piWebUi(pi: ExtensionAPI): void {
 					"for everything else just write your message. Also use it when a person asks to be tagged or notified about something " +
 					"that needs their decision. `to` names who it is for: their id, shown as `(id: …)` in the prefix of their messages " +
 					"(or see web_list_users). It is required when the web UI has more than one user, and [\"all\"] addresses everyone. " +
-					"Never type @name to notify someone; use this tool. The card is itself a chat message the person sees, so do not repeat " +
-					"its content in your reply (a short reply is enough) and do not explain how tagging works to them."
+					"Never type @name to notify someone; use this tool. " + CARD_IS_THE_MESSAGE
 				: "Highlight a key result in the web UI so it stays easy to find: posts a card with your title and details and " +
 					"lists it on the board's Highlights tab. Use it sparingly, for a finished result worth keeping (a table, a " +
 					"number, a conclusion), not for routine progress. Also use it when a person asks to be tagged, pinged or notified. " +
 					"`to` names who it is for: their id, shown as `(id: …)` in the prefix of their messages (or see web_list_users). " +
 					"It is required when the web UI has more than one user, and [\"all\"] addresses everyone. " +
-					"Never type @name to notify someone; use this tool. The card is itself a chat message the person sees, so do not repeat " +
-					"its content in your reply (a short reply is enough) and do not explain how tagging works to them.",
+					"Never type @name to notify someone; use this tool. " + CARD_IS_THE_MESSAGE,
 			promptSnippet: review ? "Ask the web UI user to review or decide something" : "Highlight a key result in the web UI",
-			promptGuidelines: review
-				? []
-				: [
-						"Use web_highlight, or web_request_review when you need their decision, when a web UI user asks you to tag, ping or notify them: pass their id (the value in `(id: …)` in their message prefix) as `to`. Never type @name to notify someone.",
-					],
+			promptGuidelines: [
+				"Use web_highlight, or web_request_review when you need their decision, when a web UI user asks you to tag, ping or notify them: pass their id (the value in `(id: …)` in their message prefix) as `to`. Never type @name to notify someone.",
+				CARD_GUIDELINE,
+			],
 			...toolRenderers(name),
 			parameters: Type.Object({
 				title: Type.String({ description: "One-line summary, at most 100 characters. It becomes the card title and the reply tag." }),
@@ -489,8 +498,8 @@ export default function piWebUi(pi: ExtensionAPI): void {
 					if (reply.type !== "flagResult") return fail("Unexpected answer from the web UI hub.");
 					if (!reply.ok) return fail(reply.error ?? "The web UI rejected the request.");
 					const text = review
-						? "Review requested. The person already sees the card in the chat, so do not repeat it. The answer will arrive as a message that starts with [Re: " + params.title.trim() + "]."
-						: "Highlighted. The person already sees the card in the chat, so do not repeat it; a short reply is enough.";
+						? "Review requested. The card is your message and the person already reads it in the chat: do not restate or summarize it, and end with at most one short line. The answer will arrive as a message that starts with [Re: " + params.title.trim() + "]."
+						: "Highlighted. The card is your message and the person already reads it in the chat: do not restate or summarize it, and end with at most one short line.";
 					return { content: [{ type: "text" as const, text }], details: { ok: true } };
 				} catch (error) {
 					return fail(error instanceof Error ? error.message : String(error));
