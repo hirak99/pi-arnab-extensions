@@ -27,6 +27,8 @@ import type {
 	MessageAuthor,
 	UserInfo,
 } from "../protocol.ts";
+import { StatsRunner } from "./stats.ts";
+import type { RunSource } from "./stats.ts";
 import { HubStore, STALE_AGENT_TTL_MS, cardPreviewOf, isValidAgentKey, previewOf, replyExcerpt } from "./store.ts";
 import type { RegistryAgent, RegistrySource } from "./registry.ts";
 
@@ -81,6 +83,8 @@ export interface HubOptions {
 	vendor?: Record<string, string>;
 	/** Directory served under /vendor/fonts/. */
 	fontsDir?: string;
+	/** Reads a stats source; tests inject a fake. */
+	statsRun?: RunSource;
 }
 
 interface LiveAgent {
@@ -207,9 +211,11 @@ export class Hub {
 	/** Per bridge connection: the tail of its sequential message queue. */
 	private bridgeTails = new Map<WebSocket, Promise<void>>();
 	private stopped = false;
+	private readonly stats: StatsRunner;
 
 	constructor(options: HubOptions) {
 		this.options = options;
+		this.stats = new StatsRunner({ sources: options.config.serverStats.sources, onChange: () => this.broadcastStats(), ...(options.statsRun ? { run: options.statsRun } : {}) });
 		this.throttle = options.throttle ?? new LoginThrottle();
 		this.store = new HubStore(options.paths, options.config.history.maxMessagesPerAgent);
 		this.sessions = new SessionStore(options.paths.sessionsFile);
@@ -352,6 +358,7 @@ export class Hub {
 	async stop(): Promise<void> {
 		this.stopped = true;
 		for (const timer of [this.heartbeat, this.registryTimer, this.agentsTimer, this.pruneTimer]) if (timer) clearTimeout(timer);
+		this.stats.stop();
 		for (const browser of this.browsers) browser.ws.terminate();
 		for (const agent of this.live.values()) agent.ws.terminate();
 		this.browserWss?.close();
@@ -911,6 +918,10 @@ export class Hub {
 		const users = Object.fromEntries(Object.entries(this.options.config.users).map(([id, entry]) => [id, entry.displayName]));
 		this.send(ws, { type: "hello", user, protocol: PROTOCOL_VERSION, users });
 		void this.agentsMessage(user.id).then((message) => this.send(ws, message));
+		if (this.stats.configured) {
+			this.send(ws, { type: "stats", sources: this.stats.snapshot() });
+			this.stats.setViewers(this.browsers.size);
+		}
 		ws.on("pong", () => {
 			browser.alive = true;
 		});
@@ -926,8 +937,16 @@ export class Hub {
 				this.send(ws, { type: "error", message: "Request failed" });
 			});
 		});
-		ws.on("close", () => this.browsers.delete(browser));
+		ws.on("close", () => {
+			this.browsers.delete(browser);
+			this.stats.setViewers(this.browsers.size);
+		});
 		ws.on("error", () => undefined);
+	}
+
+	private broadcastStats(): void {
+		const message: HubToBrowser = { type: "stats", sources: this.stats.snapshot() };
+		for (const browser of this.browsers) this.send(browser.ws, message);
 	}
 
 	private async onBrowserMessage(browser: BrowserConn, raw: unknown): Promise<void> {
@@ -938,6 +957,14 @@ export class Hub {
 		const keyOf = (value: unknown): string | undefined => (isValidAgentKey(value) ? value : undefined);
 
 		switch (message.type) {
+			case "refreshStats": {
+				// Rate limited inside; the answer is the current numbers either way, and fresh ones follow when they arrive.
+				if (this.stats.configured) {
+					this.stats.refresh();
+					this.send(browser.ws, { type: "stats", sources: this.stats.snapshot() });
+				}
+				return;
+			}
 			case "open": {
 				const key = keyOf(message.agentKey);
 				if (!key) return fail("Unknown agent");

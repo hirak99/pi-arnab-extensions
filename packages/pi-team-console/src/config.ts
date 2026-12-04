@@ -3,11 +3,27 @@ import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { STAT_LIMITS } from "./protocol.ts";
+
 export interface ConsoleUser {
 	displayName: string;
 	/** `scrypt$N$r$p$salt$hash` (see auth.ts). Never a plaintext password. */
 	passwordHash: string;
 }
+
+/** One source of server stats: a command that prints meters as JSON, or a built-in reader. */
+export interface StatSourceConfig {
+	id: string;
+	label: string;
+	pin: boolean;
+	everySeconds: number;
+	timeoutSeconds: number;
+	/** Absolute path of the program, then its arguments; never run through a shell. */
+	command?: string[];
+	builtin?: "cpu" | "memory" | "gpu";
+}
+
+export const STAT_BUILTINS = ["cpu", "memory", "gpu"] as const;
 
 export interface ConsoleConfig {
 	server: {
@@ -22,12 +38,15 @@ export interface ConsoleConfig {
 	};
 	users: Record<string, ConsoleUser>;
 	history: { maxMessagesPerAgent: number };
+	/** Server stats shown to every user; see the README. Empty by default. */
+	serverStats: { sources: StatSourceConfig[] };
 }
 
 export const DEFAULT_CONFIG: ConsoleConfig = {
 	server: { host: "127.0.0.1", port: 8787, secure: false },
 	users: {},
 	history: { maxMessagesPerAgent: 2000 },
+	serverStats: { sources: [] },
 };
 
 /**
@@ -113,7 +132,57 @@ export function parseConfig(raw: unknown): ConsoleConfig {
 	if (typeof max !== "number" || !Number.isInteger(max) || max < 50 || max > 100_000) {
 		throw new ConfigError("history.maxMessagesPerAgent must be an integer from 50 to 100000");
 	}
-	return { server: { host: host.trim(), port, secure }, users, history: { maxMessagesPerAgent: max } };
+	return { server: { host: host.trim(), port, secure }, users, history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats) };
+}
+
+const STAT_ID = /^[a-z0-9_-]{1,32}$/;
+
+function parseServerStats(raw: unknown): ConsoleConfig["serverStats"] {
+	if (raw === undefined) return { sources: [] };
+	if (!isRecord(raw)) throw new ConfigError("serverStats must be an object");
+	const list = raw.sources === undefined ? [] : raw.sources;
+	if (!Array.isArray(list)) throw new ConfigError("serverStats.sources must be an array");
+	if (list.length > STAT_LIMITS.sources) throw new ConfigError(`serverStats.sources may have at most ${STAT_LIMITS.sources} entries`);
+	const sources: StatSourceConfig[] = [];
+	for (const [index, entry] of list.entries()) {
+		const where = `serverStats.sources[${index}]`;
+		if (!isRecord(entry)) throw new ConfigError(`${where} must be an object`);
+		const id = entry.id;
+		if (typeof id !== "string" || !STAT_ID.test(id)) throw new ConfigError(`${where}.id must be 1-32 characters of a-z, 0-9, "_" or "-"`);
+		if (sources.some((source) => source.id === id)) throw new ConfigError(`${where}.id "${id}" is used twice`);
+		const label = entry.label ?? id;
+		if (typeof label !== "string" || !label.trim() || label.trim().length > STAT_LIMITS.sourceLabel) {
+			throw new ConfigError(`${where}.label must be 1-${STAT_LIMITS.sourceLabel} characters`);
+		}
+		if ((entry.command === undefined) === (entry.builtin === undefined)) throw new ConfigError(`${where} needs exactly one of "command" or "builtin"`);
+		let command: string[] | undefined;
+		let builtin: StatSourceConfig["builtin"];
+		if (entry.command !== undefined) {
+			const parts = entry.command;
+			if (!Array.isArray(parts) || parts.length === 0 || parts.length > 16 || parts.some((part) => typeof part !== "string" || !part || part.length > 500)) {
+				throw new ConfigError(`${where}.command must be an array of 1-16 non-empty strings`);
+			}
+			if (!(parts[0] as string).startsWith("/")) throw new ConfigError(`${where}.command[0] must be an absolute path (no PATH lookup, no shell)`);
+			command = parts as string[];
+		} else {
+			if (!(STAT_BUILTINS as readonly unknown[]).includes(entry.builtin)) throw new ConfigError(`${where}.builtin must be one of ${STAT_BUILTINS.join(", ")}`);
+			builtin = entry.builtin as StatSourceConfig["builtin"];
+		}
+		const everySeconds = entry.everySeconds ?? (builtin ? 15 : 300);
+		if (typeof everySeconds !== "number" || !Number.isInteger(everySeconds) || everySeconds < 5 || everySeconds > 86_400) {
+			throw new ConfigError(`${where}.everySeconds must be an integer from 5 to 86400`);
+		}
+		const timeoutSeconds = entry.timeoutSeconds ?? 30;
+		if (typeof timeoutSeconds !== "number" || !Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 120) {
+			throw new ConfigError(`${where}.timeoutSeconds must be an integer from 1 to 120`);
+		}
+		const pin = entry.pin ?? false;
+		if (typeof pin !== "boolean") throw new ConfigError(`${where}.pin must be true or false`);
+		sources.push({ id, label: label.trim(), pin, everySeconds, timeoutSeconds, ...(command ? { command } : {}), ...(builtin ? { builtin } : {}) });
+	}
+	const pinned = sources.filter((source) => source.pin).length;
+	if (pinned > STAT_LIMITS.pinned) throw new ConfigError(`at most ${STAT_LIMITS.pinned} stats sources may be pinned (found ${pinned}); the others stay in the stats panel`);
+	return { sources };
 }
 
 export async function loadConfig(path: string): Promise<ConsoleConfig> {

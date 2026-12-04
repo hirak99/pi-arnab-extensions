@@ -150,6 +150,48 @@ export interface TaskItem {
 /** At most this many tasks are kept per agent: open ones first, then the most recent completed. */
 export const TASK_ITEMS_MAX = 20;
 
+// ─── Server stats ────────────────────────────────────────────────────────────
+
+export type StatLevel = "ok" | "warn" | "crit";
+
+/** One gauge of a stats source: a quota window, CPU load, GPU temperature... */
+export interface StatMeter {
+	id: string;
+	label: string;
+	value: number;
+	/** Shown after the value, e.g. "%" or "°C". */
+	unit?: string;
+	/** Full scale for the bar; 100 when the unit is "%". */
+	max?: number;
+	/** Where the value is heading by its reset, for quotas. */
+	projected?: number;
+	/** ISO time the meter resets. */
+	resetsAt?: string;
+	/** Computed by the hub from the source's warnAt / critAt. */
+	level: StatLevel;
+	/** The meter a pinned chip shows for its source. */
+	primary?: boolean;
+}
+
+/** One configured stats source and its latest good reading. */
+export interface StatSource {
+	id: string;
+	label: string;
+	/** Shown as a chip in the header; the rest only in the stats panel. */
+	pinned: boolean;
+	meters: StatMeter[];
+	note?: string;
+	/** ISO time of the last good reading; absent before the first one. */
+	updatedAt?: string;
+	/** The last attempt failed: the meters are the previous good ones. */
+	stale: boolean;
+	/** Short reason for a failed attempt. */
+	error?: string;
+}
+
+/** Bounds the hub enforces, so a long config cannot take over the screen. */
+export const STAT_LIMITS = { sources: 12, pinned: 3, meters: 4, sourceLabel: 16, meterLabel: 24 } as const;
+
 /** Live status reported by the bridge (all optional; merged by the hub). */
 export interface AgentStatus {
 	busy?: boolean;
@@ -270,6 +312,7 @@ export interface UserInfo {
 export type HubToBrowser =
 	| { type: "hello"; user: UserInfo; protocol: number; /** Display names of every user, keyed by id, to label marks set by others. */ users?: Record<string, string> }
 	| { type: "agents"; agents: AgentSummary[]; teams: string[] }
+	| { type: "stats"; sources: StatSource[] }
 	| {
 			type: "history";
 			agentKey: string;
@@ -285,6 +328,7 @@ export type HubToBrowser =
 	| { type: "error"; message: string };
 
 export type BrowserToHub =
+	| { type: "refreshStats" }
 	| { type: "open"; agentKey: string }
 	| { type: "older"; agentKey: string; beforeSeq: number }
 	| {

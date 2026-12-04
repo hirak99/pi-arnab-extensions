@@ -904,3 +904,65 @@ test("board card previews keep line breaks so the browser can render the markdow
 		await fx.cleanup();
 	}
 });
+
+// ── server stats ───────────────────────────────────────────────────────────────
+
+import type { StatSource } from "../src/protocol.ts";
+
+const statsOf = (m: HubToBrowser): m is Extract<HubToBrowser, { type: "stats" }> => m.type === "stats";
+
+test("every user receives the configured stats; they start with the first browser and a failing source never blanks the rest", async () => {
+	const calls: string[] = [];
+	let nowFails = false;
+	const fx = await fixture(undefined, undefined, {
+		serverStats: {
+			sources: [
+				{ id: "gpu", label: "GPU", pin: true, everySeconds: 3600, timeoutSeconds: 5, builtin: "gpu" },
+				{ id: "claude", label: "Claude", pin: false, everySeconds: 3600, timeoutSeconds: 5, command: ["/bin/true"] },
+			],
+		},
+		statsRun: async (source) => {
+			calls.push(source.id);
+			if (source.id === "claude" && nowFails) throw new Error("exited with code 1");
+			return { meters: [{ id: "u", label: source.label, value: 42, unit: "%", max: 100, critAt: 40 }] };
+		},
+	});
+	try {
+		assert.deepEqual(calls, [], "no browser yet, nothing runs");
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie as string);
+		const johnny = await openBrowser(fx, (await login(fx, "johnny")).cookie as string);
+		for (const client of [arnab, johnny]) {
+			const message = await client.waitFor(
+				(m): m is Extract<HubToBrowser, { type: "stats" }> => m.type === "stats" && m.sources.every((s) => s.meters.length > 0),
+				"stats with readings",
+			);
+			const sources: StatSource[] = message.sources;
+			assert.deepEqual(sources.map((s) => [s.id, s.pinned, s.stale, s.meters[0]?.value, s.meters[0]?.level]), [["gpu", true, false, 42, "crit"], ["claude", false, false, 42, "crit"]]);
+		}
+		assert.deepEqual([...calls].sort(), ["claude", "gpu"], "each source ran once for two viewers");
+
+		nowFails = true;
+		const next = arnab.next((m) => statsOf(m) && m.sources.some((s) => s.stale), "stale claude");
+		arnab.send({ type: "refreshStats" });
+		const stale = (await next) as Extract<HubToBrowser, { type: "stats" }>;
+		const claude = stale.sources.find((s) => s.id === "claude");
+		assert.deepEqual({ stale: claude?.stale, error: claude?.error, value: claude?.meters[0]?.value }, { stale: true, error: "exited with code 1", value: 42 });
+		assert.equal(stale.sources.find((s) => s.id === "gpu")?.stale, false, "the other source is untouched");
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("a hub with no stats configured sends none and ignores refresh requests", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie as string);
+		await arnab.waitFor((m) => m.type === "agents", "agents");
+		arnab.send({ type: "refreshStats" });
+		arnab.send({ type: "open", agentKey: KEY });
+		await arnab.waitFor((m) => m.type === "history", "history after the refresh request");
+		assert.equal(arnab.messages.some(statsOf), false);
+	} finally {
+		await fx.cleanup();
+	}
+});

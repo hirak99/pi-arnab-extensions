@@ -137,3 +137,40 @@ test("the console folder follows the environment, then the new name, and still f
 		await rm(home, { recursive: true, force: true });
 	}
 });
+
+test("serverStats validation: bounds, one of command or builtin, absolute command paths, pin limit", () => {
+	const ok = parseConfig({
+		serverStats: {
+			sources: [
+				{ id: "cpu", label: "CPU", builtin: "cpu", pin: true },
+				{ id: "claude", label: "Claude", command: ["/usr/bin/env", "usage", "claude"], everySeconds: 600, timeoutSeconds: 40 },
+			],
+		},
+	});
+	assert.deepEqual(ok.serverStats.sources[0], { id: "cpu", label: "CPU", pin: true, everySeconds: 15, timeoutSeconds: 30, builtin: "cpu" });
+	assert.deepEqual(ok.serverStats.sources[1], { id: "claude", label: "Claude", pin: false, everySeconds: 600, timeoutSeconds: 40, command: ["/usr/bin/env", "usage", "claude"] });
+	assert.equal(parseConfig({ serverStats: { sources: [{ id: "x", command: ["/bin/true"] }] } }).serverStats.sources[0]?.everySeconds, 300, "commands default to every 5 minutes");
+
+	const bad = (source: unknown, pattern: RegExp) => assert.throws(() => parseConfig({ serverStats: { sources: [source] } }), pattern);
+	bad({ id: "x" }, /exactly one of/);
+	bad({ id: "x", builtin: "cpu", command: ["/bin/true"] }, /exactly one of/);
+	bad({ id: "x", command: ["true"] }, /absolute path/);
+	bad({ id: "x", command: [] }, /array of 1-16/);
+	bad({ id: "x", command: ["/bin/true", 5] }, /array of 1-16/);
+	bad({ id: "x", builtin: "disk" }, /builtin must be one of/);
+	bad({ id: "Bad Id", builtin: "cpu" }, /\.id must be/);
+	bad({ id: "x", label: "a".repeat(17), builtin: "cpu" }, /label must be 1-16/);
+	bad({ id: "x", builtin: "cpu", everySeconds: 1 }, /everySeconds/);
+	bad({ id: "x", builtin: "cpu", everySeconds: 1.5 }, /everySeconds/);
+	bad({ id: "x", builtin: "cpu", timeoutSeconds: 500 }, /timeoutSeconds/);
+	bad({ id: "x", builtin: "cpu", pin: "yes" }, /pin must be/);
+	bad("nope", /must be an object/);
+	assert.throws(() => parseConfig({ serverStats: { sources: [{ id: "a", builtin: "cpu" }, { id: "a", builtin: "gpu" }] } }), /used twice/);
+	assert.throws(() => parseConfig({ serverStats: { sources: "x" } }), /must be an array/);
+	assert.throws(() => parseConfig({ serverStats: [] }), /must be an object/);
+	const many = Array.from({ length: 13 }, (_, i) => ({ id: `s${i}`, builtin: "cpu" }));
+	assert.throws(() => parseConfig({ serverStats: { sources: many } }), /at most 12/);
+	const pinned = Array.from({ length: 4 }, (_, i) => ({ id: `p${i}`, builtin: "cpu", pin: true }));
+	assert.throws(() => parseConfig({ serverStats: { sources: pinned } }), /at most 3 stats sources may be pinned/);
+	assert.equal(parseConfig({ serverStats: { sources: pinned.slice(0, 3) } }).serverStats.sources.length, 3);
+});
