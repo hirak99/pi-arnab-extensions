@@ -63,7 +63,7 @@ export function renderBoard() {
 	const list = marksFor(store.boardTab).sort((a, b) => when(b) - when(a));
 	const note = store.boardTab === "cleared" ? `<div class="empty">Cleared items disappear after 24 hours.</div>` : "";
 	const empty = store.boardTab === "cleared" ? "Nothing cleared in the last 24 hours." : agent ? "Nothing here yet." : "Select an agent.";
-	$("board").innerHTML = `<div class="tabs">${tabsHtml()}</div><div class="bhead">Board${agent ? ` · ${esc(agentLabel(agent))}` : ""}</div><div class="btabs">${tabHtml}</div>` + note +
+	$("board").innerHTML = `<div class="bhead">Board</div><div class="btabs">${tabHtml}</div>` + note +
 		(list.length ? list.map(card).join("") : `<div class="empty">${empty}</div>`);
 	renderTabs();
 }
@@ -73,19 +73,12 @@ function markClipped() {
 	for (const body of document.querySelectorAll("#board .cardbody")) body.classList.toggle("clipped", body.scrollHeight > body.clientHeight + 1);
 }
 
-function tabsHtml() {
-	const board = document.body.classList.contains("show-board");
-	return `<button class="tab${board ? "" : " on"}" data-view="chat">Chat</button><button class="tab${board ? " on" : ""}" data-view="board">Board · ${boardCount()}</button>`;
-}
-
-// On narrow screens the board replaces the chat, and the chat's own tab bar goes with it, so the
-// board carries a second copy (`.board .tabs`) to get back. It is hidden on wide screens.
+// On narrow screens the board replaces the chat. The agent bar and this tab bar sit above both
+// (outside the chat column), so they stay and the way back to the chat is always there.
 export function renderTabs() {
 	markClipped();
-	const html = tabsHtml();
-	$("tabs").innerHTML = html;
-	const inBoard = document.querySelector("#board .tabs");
-	if (inBoard) inBoard.innerHTML = html;
+	const board = document.body.classList.contains("show-board");
+	$("tabs").innerHTML = `<button class="tab${board ? "" : " on"}" data-view="chat">Chat</button><button class="tab${board ? " on" : ""}" data-view="board">Board · ${boardCount()}</button>`;
 }
 
 function switchView(view) {
@@ -104,8 +97,6 @@ export function initBoard() {
 			store.boardTab = tab.dataset.tab;
 			return renderBoard();
 		}
-		const view = e.target.closest(".tabs [data-view]");
-		if (view) return switchView(view.dataset.view);
 		const clear = e.target.closest("[data-clear]");
 		if (clear) return void send({ type: "clearMark", markId: clear.dataset.clear });
 		const jump = e.target.closest("[data-jump]");
