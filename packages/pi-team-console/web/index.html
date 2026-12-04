@@ -4,7 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Pi Team</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#161b24">
+<meta name="mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="/vendor/katex.css">
 <link rel="stylesheet" href="/styles.css">
 </head>
@@ -27,7 +31,7 @@
     <div class="spacer"><button class="statsbar" id="statsbar" hidden aria-haspopup="true" aria-label="Server status"></button></div>
     <div class="me" id="me">
       <span class="name" id="myname"></span><span class="avatar" id="myavatar"></span>
-      <div class="usermenu" id="usermenu" hidden><button id="logout">Sign out</button></div>
+      <div class="usermenu" id="usermenu" hidden><button id="pushbtn" hidden></button><button id="logout">Sign out</button></div>
     </div>
   </header>
 

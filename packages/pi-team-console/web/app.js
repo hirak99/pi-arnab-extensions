@@ -1,5 +1,5 @@
 // Entry point: login, WebSocket lifecycle, protocol message handling, header and status bar.
-import { store, on, send, setSocket, selectedAgent, agentLabel, toast, setMarks, mergeMarks, noteAuthors } from "./store.js";
+import { store, on, send, setSocket, selectAgent, selectedAgent, agentLabel, toast, setMarks, mergeMarks, noteAuthors } from "./store.js";
 import { esc, dur } from "./render.js";
 import { initSidebar, renderSidebar } from "./sidebar.js";
 import { initFeed, renderFeed, resetRead } from "./feed.js";
@@ -7,6 +7,7 @@ import { initBoard, renderBoard, renderTabs } from "./board.js";
 import { initComposer, renderComposer } from "./composer.js";
 import { initViewport } from "./viewport.js";
 import { initReading } from "./reading.js";
+import { initPush, syncPush, pushOffForSignOut } from "./push.js";
 import { initStats, renderStatsBar } from "./stats.js";
 import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, itemsOf } from "./running.js";
 
@@ -82,6 +83,27 @@ function ensureOpen() {
 	if (send({ type: "open", agentKey: store.selected })) store.openedKey = store.selected;
 }
 
+// A tapped notification names the agent to open: through the URL when it starts the app, or a message to a running one.
+let pendingAgent = null;
+function requestAgent(key) {
+	if (!/^[0-9a-f-]{36}$/.test(key)) return;
+	pendingAgent = key;
+	applyPendingAgent();
+}
+function applyPendingAgent() {
+	if (!pendingAgent || !store.agents.some((a) => a.key === pendingAgent)) return;
+	const key = pendingAgent;
+	pendingAgent = null;
+	selectAgent(key);
+}
+{
+	const fromUrl = new URLSearchParams(location.search).get("agent");
+	if (fromUrl) {
+		history.replaceState(null, "", location.pathname);
+		requestAgent(fromUrl);
+	}
+}
+
 let firstAgents = true;
 function handle(m) {
 	switch (m.type) {
@@ -110,6 +132,7 @@ function handle(m) {
 			renderTitle();
 			if (before !== agentLabel(selectedAgent())) renderFeed("keep");
 			ensureOpen();
+			applyPendingAgent();
 			break;
 		}
 		case "history": {
@@ -205,6 +228,7 @@ function showApp(user) {
 	active = true;
 	renderAll();
 	connect();
+	syncPush();
 }
 
 function showLogin() {
@@ -242,6 +266,7 @@ async function login(e) {
 
 async function logout() {
 	active = false;
+	await pushOffForSignOut();
 	await fetch("/api/logout", { method: "POST" }).catch(() => {});
 	showLogin();
 }
@@ -255,6 +280,7 @@ function wire() {
 	initReading();
 	initRunning(renderStatus);
 	initStats();
+	initPush((key) => requestAgent(key));
 	on("select", () => {
 		renderAll();
 	});
