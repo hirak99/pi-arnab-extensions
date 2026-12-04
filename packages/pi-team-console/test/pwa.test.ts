@@ -50,7 +50,15 @@ test("the service worker shows the notification the hub sends, with the agent to
 	await w.push(GOOD);
 	assert.equal(w.shown.length, 1);
 	assert.equal(w.shown[0]?.title, "Review needed");
-	assert.deepEqual(w.shown[0]?.options, { body: "ML Engineer 1", tag: "review-k", icon: "/icon-192.png", data: { agentKey: GOOD.agentKey } });
+	assert.deepEqual(w.shown[0]?.options, { body: "ML Engineer 1", tag: "review-k", icon: "/icon-192.png", silent: false, data: { agentKey: GOOD.agentKey } });
+});
+
+test("the silent flag from the hub is passed on, and only when it is exactly true", async () => {
+	const w = await worker();
+	await w.push({ ...GOOD, silent: true });
+	await w.push({ ...GOOD, silent: "yes" });
+	await w.push({ ...GOOD });
+	assert.deepEqual(w.shown.map((n) => n.options.silent), [true, false, false]);
 });
 
 test("it ignores payloads of another shape, and stays quiet while the console is on screen", async () => {

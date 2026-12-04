@@ -237,40 +237,56 @@ choose **Install** (or **Add to Home screen**); Chrome offers the same. It then 
 full screen with its own icon. This needs the console to be reached over HTTPS (or
 `localhost`).
 
-**Notifications** tell you when an agent posts a **review request** addressed to you,
-even while the app is closed:
+**Notifications** tell you when an agent posts a **review request** or a **highlight**
+addressed to you, even while the app is closed:
 
 1. Sign in, open the menu under your name, and tap **Turn on notifications**. The
    browser asks for permission; the prompt only appears after a tap.
-2. When a review request is for you, your phone shows "Review needed" and the agent's
-   name. Tapping it opens that agent. The notification carries **no message text**: the
-   push services only ever see an encrypted payload, and your lock screen shows just
-   the agent.
+2. When a card is for you, your phone shows "Review needed" or "Highlight" and the
+   agent's name. Tapping it opens that agent. The notification carries **no message
+   text**: the push services only ever see an encrypted payload, and your lock screen
+   shows just the agent.
 
-What notifies and what does not:
+Four switches in the same menu choose what you hear about. They belong to you and
+apply to all your devices; all four start **on**:
 
-- Only review requests (`web_request_review`). Highlights, ordinary replies and
-  "agent finished" never notify.
-- It follows the request's `to` list, so you are only notified for requests addressed
-  to you (or to everyone).
-- An agent you **muted** stays silent for you.
+| Switch | A card of this kind, from an agent you have... |
+| --- | --- |
+| Reviews | not muted |
+| Reviews from muted agents | muted |
+| Highlights | not muted |
+| Highlights from muted agents | muted |
+
+Muting an agent keeps it quiet (no unread dots) while a card that is **addressed to
+you** can still get through, which is why the muted variants exist. Replies, "agent
+finished" and cards addressed to someone else never notify. "Addressed to you" means
+your id is in the card's `to` list, or the card is for `all`.
+
+Other rules:
+
+- Notifications are **silent** (no sound or vibration) by default; set
+  `"push": { "silent": false }` for audible ones. Where a browser ignores the silent
+  flag, the system's own notification settings for the browser apply.
 - Nothing is sent while the console is on screen on one of your devices.
 - Each device opts in on its own. **Sign out** turns notifications off for that device,
   so someone else signing in on a shared phone is not notified for you. A device that
   expires without signing out keeps its subscription until you turn it off.
+- On Android the small status-bar icon belongs to the browser: Firefox installs the
+  console as a shortcut inside Firefox, so notifications are labelled Firefox. A
+  custom small icon needs a Chromium browser, which installs it as its own app.
 
 How it works and where it is kept:
 
 - The hub sends standard Web Push (VAPID) through your browser vendor's push service
   (Mozilla for Firefox, Google for Chrome, Apple for Safari). It only posts to those
   services: a subscription pointing anywhere else is refused.
-- `state/push.json` (owner-only) holds the hub's push key pair and each person's
-  subscriptions. Keep the key pair: deleting it makes every device subscribe again.
+- `state/push.json` (owner-only) holds the hub's push key pair, each person's
+  subscriptions and their four switches. Keep the key pair: deleting it makes every device subscribe again.
 - `push.subject` in `config.json` identifies this server to the push services (sent
   with every push). It defaults to a placeholder; set a real contact if a service
   complains: `"push": { "subject": "mailto:ops@your-team.example" }`.
-- A push that a service reports as gone removes that subscription; other failures are
-  logged by status code only and never delay or fail the review request itself.
+- Every push logs one line (accepted, with the service's HTTP status); a push that a
+  service reports as gone removes that subscription; other failures are logged by status code only and never delay or fail the review request itself.
 - The service worker (`/sw.js`) only shows notifications and focuses the console when
   tapped. It caches nothing and does not touch your requests.
 

@@ -7,7 +7,7 @@ import { initBoard, renderBoard, renderTabs } from "./board.js";
 import { initComposer, renderComposer } from "./composer.js";
 import { initViewport } from "./viewport.js";
 import { initReading } from "./reading.js";
-import { initPush, syncPush, pushOffForSignOut } from "./push.js";
+import { initPush, syncPush, pushOffForSignOut, renderPushPrefs } from "./push.js";
 import { initStats, renderStatsBar } from "./stats.js";
 import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, itemsOf } from "./running.js";
 
@@ -290,6 +290,8 @@ function wire() {
 	$("me").addEventListener("click", (e) => {
 		if (e.target.closest("#usermenu")) return;
 		$("usermenu").hidden = !$("usermenu").hidden;
+		// Another device may have changed the switches since this page loaded.
+		if (!$("usermenu").hidden) renderPushPrefs();
 	});
 	document.addEventListener("click", (e) => {
 		if (!e.target.closest("#me")) $("usermenu").hidden = true;

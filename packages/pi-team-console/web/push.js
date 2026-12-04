@@ -36,6 +36,31 @@ async function subscribe() {
 	await post("/api/push/subscribe", { subscription: sub.toJSON() });
 }
 
+/** Shows this person's four notification switches; they follow the person, not the device. */
+export async function renderPushPrefs() {
+	const box = $("pushprefs");
+	if (!supported()) {
+		box.hidden = true;
+		return;
+	}
+	try {
+		const { prefs } = await (await fetch("/api/push/prefs")).json();
+		for (const input of box.querySelectorAll("input[data-cat]")) input.checked = prefs[input.dataset.cat] !== false;
+		box.hidden = false;
+	} catch {
+		box.hidden = true;
+	}
+}
+
+async function savePref(input) {
+	try {
+		await post("/api/push/prefs", { [input.dataset.cat]: input.checked });
+	} catch (err) {
+		input.checked = !input.checked;
+		toast(`Could not save: ${err.message}`);
+	}
+}
+
 export async function renderPushButton() {
 	const button = $("pushbtn");
 	if (!supported()) {
@@ -87,6 +112,7 @@ export async function syncPush() {
 	const { sub } = await currentSubscription().catch(() => ({ sub: null }));
 	if (sub && Notification.permission === "granted") await subscribe().catch((err) => console.warn("push sync failed", err));
 	await renderPushButton();
+	await renderPushPrefs();
 }
 
 /** Before sign-out: this device stops getting the signed-in person's notifications. */
@@ -103,6 +129,7 @@ export async function pushOffForSignOut() {
 export function initPush(openAgent) {
 	if (!supported()) {
 		$("pushbtn").hidden = true;
+		$("pushprefs").hidden = true;
 		return;
 	}
 	navigator.serviceWorker.register("/sw.js").catch((err) => console.warn("service worker failed", err));
@@ -110,4 +137,7 @@ export function initPush(openAgent) {
 		if (e.data?.type === "open-agent" && typeof e.data.agentKey === "string") openAgent(e.data.agentKey);
 	});
 	$("pushbtn").addEventListener("click", toggle);
+	$("pushprefs").addEventListener("change", (e) => {
+		if (e.target.matches("input[data-cat]")) savePref(e.target);
+	});
 }

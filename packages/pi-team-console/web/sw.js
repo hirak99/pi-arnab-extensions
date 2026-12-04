@@ -24,6 +24,7 @@ self.addEventListener("push", (event) => {
 				body: text(data.body, 120),
 				tag: text(data.tag, 80) || undefined,
 				icon: "/icon-192.png",
+				silent: data.silent === true,
 				data: { agentKey: text(data.agentKey, 64) },
 			});
 		})(),

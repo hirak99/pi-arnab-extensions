@@ -44,6 +44,12 @@ header.top { grid-column:1/-1; grid-row:1; display:flex; align-items:center; gap
 .usermenu { position:absolute; right:0; top:36px; background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:4px; z-index:20; min-width:120px; }
 .usermenu button { width:100%; background:none; border:0; color:var(--text); text-align:left; padding:6px 10px; border-radius:6px; }
 .usermenu button:hover { background:var(--accent-bg); }
+.usermenu:has(.pushprefs:not([hidden])) { min-width:250px; }
+.pushprefs { padding:6px 10px 8px; border-top:1px solid var(--line); border-bottom:1px solid var(--line); margin:4px 0; font-size:13px; }
+.pushprefs[hidden] { display:none; }
+.pushprefs .phead { color:var(--muted); font-size:12px; margin-bottom:4px; }
+.pushprefs label { display:flex; gap:8px; align-items:center; padding:3px 0; cursor:pointer; }
+.pushprefs .pnote { color:var(--muted); font-size:11px; margin-top:4px; }
 .burger { display:none; background:none; border:1px solid var(--line); color:var(--text); border-radius:8px; padding:6px 10px; }
 .backdrop { display:none; }
 

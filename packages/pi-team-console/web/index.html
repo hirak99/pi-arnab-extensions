@@ -31,7 +31,15 @@
     <div class="spacer"><button class="statsbar" id="statsbar" hidden aria-haspopup="true" aria-label="Server status"></button></div>
     <div class="me" id="me">
       <span class="name" id="myname"></span><span class="avatar" id="myavatar"></span>
-      <div class="usermenu" id="usermenu" hidden><button id="pushbtn" hidden></button><button id="logout">Sign out</button></div>
+      <div class="usermenu" id="usermenu" hidden><button id="pushbtn" hidden></button>
+        <div class="pushprefs" id="pushprefs" hidden>
+          <div class="phead">Notify me about</div>
+          <label><input type="checkbox" data-cat="review"> Reviews</label>
+          <label><input type="checkbox" data-cat="reviewMuted"> Reviews from muted agents</label>
+          <label><input type="checkbox" data-cat="highlight"> Highlights</label>
+          <label><input type="checkbox" data-cat="highlightMuted"> Highlights from muted agents</label>
+          <div class="pnote">Only cards addressed to you.</div>
+        </div><button id="logout">Sign out</button></div>
     </div>
   </header>
 
