@@ -5,6 +5,8 @@ export const store = {
 	runOpen: null,
 	user: null,
 	agents: [],
+	/** Server stats sources from the hub; empty when none are configured. */
+	stats: [],
 	teams: [],
 	selected: localStorage.getItem("pi-team-console.selected") || null,
 	messages: [],

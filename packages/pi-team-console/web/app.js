@@ -7,6 +7,7 @@ import { initBoard, renderBoard, renderTabs } from "./board.js";
 import { initComposer, renderComposer } from "./composer.js";
 import { initViewport } from "./viewport.js";
 import { initReading } from "./reading.js";
+import { initStats, renderStatsBar } from "./stats.js";
 import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, itemsOf } from "./running.js";
 
 const $ = (id) => document.getElementById(id);
@@ -89,6 +90,10 @@ function handle(m) {
 			for (const [id, name] of Object.entries(m.users ?? {})) store.users.set(id, name);
 			store.userCount = Object.keys(m.users ?? {}).length;
 			renderUser();
+			break;
+		case "stats":
+			store.stats = m.sources ?? [];
+			renderStatsBar();
 			break;
 		case "agents": {
 			const before = agentLabel(selectedAgent());
@@ -249,6 +254,7 @@ function wire() {
 	initViewport();
 	initReading();
 	initRunning(renderStatus);
+	initStats();
 	on("select", () => {
 		renderAll();
 	});

@@ -86,6 +86,54 @@ times the budget.
   to `server` need a restart and are reported. A config that fails to parse is
   rejected and the previous one stays in force.
 
+### Server stats (optional)
+
+A few numbers about the machine or your accounts (quota left, GPU, CPU, memory)
+can sit in the header for everyone who signs in. Nothing is shown until you
+configure `serverStats` in `config.json`:
+
+```json
+"serverStats": {
+  "sources": [
+    { "id": "claude", "label": "Claude", "pin": true, "everySeconds": 600,
+      "command": ["/home/me/bin/usage-meters", "claude"] },
+    { "id": "gpu", "label": "GPU", "builtin": "gpu" },
+    { "id": "cpu", "label": "CPU", "builtin": "cpu" },
+    { "id": "mem", "label": "Memory", "builtin": "memory" }
+  ]
+}
+```
+
+- A source is either a `builtin` (`cpu`, `memory`, `gpu` via `nvidia-smi`) or a
+  `command`: an absolute program path followed by its arguments. It is run
+  without a shell, with a minimal environment, a `timeoutSeconds` (default 30)
+  and a 64 KB output cap.
+- Sources run on their own `everySeconds` (builtins 15, commands 300; minimum 5)
+  only while at least one browser is connected, and the readings are shared by
+  all viewers. Opening the panel or pressing Refresh reads everything again, at
+  most once every 10 seconds.
+- A command prints JSON on stdout:
+
+  ```json
+  {"meters": [{"id": "7d", "label": "Claude 7d", "value": 93.2, "unit": "%",
+               "max": 100, "projected": 98.5, "resetsAt": "2026-12-05T01:00:00Z",
+               "warnAt": 80, "critAt": 95, "primary": true}],
+   "note": "free text, one line"}
+  ```
+
+  `value` is the only number that must be there besides `id`. `max` (100 for `%`)
+  draws the bar; `projected` adds a tick where the value is heading. At or above
+  `warnAt` / `critAt` the chip border turns amber / red. `primary` picks the
+  meter a pinned chip shows (else the first).
+- **Pinned** sources (`"pin": true`) show as a chip in the header; everything is
+  in the panel that opens when you click the chips. On a phone only the pinned
+  source in the worst state shows. A source whose last run failed keeps its last
+  good numbers, dimmed and marked stale with a short reason (the details go to the hub log).
+- Limits that keep the header readable: at most 12 sources, 3 pinned, 4 meters
+  per source, 16-character source labels. A config over the limits is rejected.
+- `SIGHUP` applies changed `serverStats` without a restart. The hub never
+  hard-codes a provider: anything you can turn into the JSON above works.
+
 UI-managed state (pins, aliases, read positions, marks, history, images,
 sessions) lives under `state/` in the same directory, mode 0700/0600.
 

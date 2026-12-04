@@ -16,7 +16,27 @@ a { color:var(--accent); }
 .app { display:grid; grid-template-columns:300px minmax(0,1fr) 340px; grid-template-rows:52px auto auto minmax(0,1fr); height:100vh; height:100dvh; height:var(--app-h, 100dvh); }
 header.top { grid-column:1/-1; grid-row:1; display:flex; align-items:center; gap:12px; padding:0 16px; background:var(--panel); border-bottom:1px solid var(--line); position:relative; z-index:5; }
 .logo { font-weight:700; } .logo span { color:var(--accent); } .logo.big { font-size:26px; text-align:center; margin-bottom:6px; }
-.spacer { flex:1; }
+.spacer { flex:1; min-width:0; display:flex; justify-content:flex-end; }
+/* Server stats: pinned chips in the header's free space, everything else in the panel. */
+.statsbar { display:flex; align-items:center; gap:6px; min-width:0; max-width:100%; overflow:hidden; background:none; border:0; padding:0; color:inherit; }
+.schip { position:relative; display:inline-flex; align-items:center; gap:6px; flex:none; padding:2px 9px; border-radius:999px; border:1px solid var(--line); background:var(--panel2); font-size:12px; line-height:18px; white-space:nowrap; }
+.schip .slabel { color:var(--muted); } .schip .sval { font-variant-numeric:tabular-nums; }
+.schip.warn { border-color:var(--busy); } .schip.crit { border-color:var(--err); }
+.schip.stale { opacity:.55; }
+.statsbar.open .schip, .statsbar:hover .schip { border-color:var(--accent); }
+.sbar { position:relative; display:inline-block; width:34px; height:5px; border-radius:3px; background:var(--line); overflow:visible; vertical-align:middle; }
+.sfill { display:block; height:100%; border-radius:3px; background:var(--accent); }
+.sfill.warn { background:var(--busy); } .sfill.crit { background:var(--err); }
+.sproj { position:absolute; top:-2px; bottom:-2px; width:2px; margin-left:-1px; background:var(--text); opacity:.75; border-radius:1px; }
+.statspanel { position:fixed; top:56px; right:12px; z-index:40; width:min(340px, calc(100vw - 24px)); max-height:calc(100dvh - 72px); overflow-y:auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; box-shadow:0 8px 28px rgba(0,0,0,.5); font-size:13px; }
+.statspanel[hidden] { display:none; }
+.sphead { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+.sprefresh { background:var(--panel2); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:2px 10px; font-size:12px; }
+.ssource { padding:8px 0; border-top:1px solid var(--line); } .ssource.stale .mrow { opacity:.6; }
+.shead { display:flex; justify-content:space-between; gap:8px; font-weight:600; margin-bottom:4px; }
+.sage, .sstale, .mextra { color:var(--muted); font-size:12px; font-weight:400; } .sstale { color:var(--busy); text-align:right; }
+.mrow { margin:6px 0; } .mtop { display:flex; justify-content:space-between; } .mrow .sbar { display:block; width:100%; margin-top:3px; }
+.mval { font-variant-numeric:tabular-nums; } .mval.warn { color:var(--busy); } .mval.crit { color:var(--err); }
 .me { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:14px; cursor:pointer; position:relative; user-select:none; }
 .avatar { width:28px; height:28px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:700; color:#fff; background:#4f7cff; flex:none; }
 .avatar.t1 { background:#a855f7; } .avatar.t2 { background:#0e9f6e; } .avatar.t3 { background:#d97706; }
@@ -256,6 +276,9 @@ kbd { background:var(--panel2); border:1px solid var(--line); border-radius:4px;
   .chead,.status,.runlist,.feed,.composer,.hint { padding-left:12px; padding-right:12px; }
   .cmdmenu { left:12px; right:12px; }
   .me .name { display:none; }
+  /* One chip on a phone: the pinned source in the worst state. The panel still shows everything. */
+  .statsbar .schip:not(.keep) { display:none; } .statsbar .schip .sbar { width:26px; }
+  .statspanel { top:56px; right:10px; left:10px; width:auto; }
   .status { flex-wrap:nowrap; overflow-x:auto; padding-top:6px; padding-bottom:6px; scrollbar-width:none; }
   .status .pill { flex:none; white-space:nowrap; }
   .tools { margin-left:0; } .msg { grid-template-columns:28px minmax(0,1fr); gap:8px; }
