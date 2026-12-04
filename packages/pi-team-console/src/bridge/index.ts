@@ -13,7 +13,8 @@ import type { ControlEnv } from "pi-discord-remote/extensions/control-commands.t
 import { consoleDir, consolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
 import { STATUS_ITEMS_MAX } from "../protocol.ts";
-import type { AgentStatus, PromptFromWeb, StatusItem } from "../protocol.ts";
+import { TaskReader, taskFileCandidates } from "./tasks.ts";
+import type { AgentStatus, PromptFromWeb, StatusItem, TaskItem } from "../protocol.ts";
 import { BridgeClient } from "./client.ts";
 import { renderCallText, renderResultText } from "./render.ts";
 import type { Style, WebTool } from "./render.ts";
@@ -29,6 +30,7 @@ const WATCH_REQUEST_SCHEMA = "pi-watch.extension-request.v1";
 const WATCH_RESPONSE_SCHEMA = "pi-watch.extension-response.v1";
 const STATUS_TIMEOUT_MS = 500;
 const TOKEN_PUSH_MS = 2000;
+const TASK_REREAD_MS = 1000;
 const RELOAD_ACK_KEY = Symbol.for("pi-team-console.reload-ack");
 /**
  * One bridge per process. Pi subagents run as child sessions in the same process
@@ -77,6 +79,12 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	/** Running subagents by id, with what the status lists show. */
 	const subagents = new Map<string, { name: string; type: string; startedAt: number; depth: number; tokens: number }>();
 	let tokenPushTimer: NodeJS.Timeout | undefined;
+	/** Re-read the task file shortly after a subagent ends: the task plugin updates it on the same event. */
+	let taskRefreshTimer: NodeJS.Timeout | undefined;
+	let tasks = 0;
+	let tasksDone = 0;
+	let taskItems: TaskItem[] = [];
+	const taskReader = new TaskReader();
 	let reloadPending = false;
 	let epoch = 0;
 	/** Texts we injected from the web, so message_end does not echo them back as terminal input. */
@@ -117,6 +125,9 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 			jobs,
 			watches,
 			subagents: subagents.size,
+			tasks,
+			tasksDone,
+			taskItems,
 			jobItems,
 			watchItems,
 			subagentItems: subagentItems(),
@@ -163,15 +174,28 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		});
 	}
 
+	/** Reads the task list from the task plugin's file; true when it changed. */
+	function refreshTasks(): boolean {
+		const cwd: string | undefined = ctxRef?.cwd;
+		if (!cwd || !sessionId) return false;
+		const summary = taskReader.read(taskFileCandidates(cwd, sessionId));
+		if (summary === undefined) return false;
+		tasks = summary?.open ?? 0;
+		tasksDone = summary?.done ?? 0;
+		taskItems = summary?.items ?? [];
+		return true;
+	}
+
 	async function refreshCounts(): Promise<void> {
 		if (!enabled) return;
 		const myEpoch = epoch;
+		const tasksChanged = refreshTasks();
 		const [jobList, watchList] = await Promise.all([
 			queryStatus(JOB_REQUEST_CHANNEL, JOB_REQUEST_SCHEMA),
 			queryStatus(WATCH_REQUEST_CHANNEL, WATCH_REQUEST_SCHEMA),
 		]);
 		if (myEpoch !== epoch || !enabled) return;
-		let changed = false;
+		let changed = tasksChanged;
 		if (jobList) {
 			const running = jobList.filter((task) => task.status === "running");
 			const items = running.slice(0, STATUS_ITEMS_MAX).map((task) => ({ name: clip(task.name) || "(unnamed job)" }));
@@ -243,6 +267,12 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 				pi.events.on(channel, (event: AnyCtx) => {
 					if (event?.id && subagents.delete(String(event.id))) pushStatus();
 					void refreshCounts();
+					if (taskRefreshTimer) clearTimeout(taskRefreshTimer);
+					taskRefreshTimer = setTimeout(() => {
+						taskRefreshTimer = undefined;
+						void refreshCounts();
+					}, TASK_REREAD_MS);
+					taskRefreshTimer.unref();
 				}),
 			);
 		}
@@ -260,6 +290,8 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	function unsubscribeBus(): void {
 		if (tokenPushTimer) clearTimeout(tokenPushTimer);
 		tokenPushTimer = undefined;
+		if (taskRefreshTimer) clearTimeout(taskRefreshTimer);
+		taskRefreshTimer = undefined;
 		for (const unsubscribe of responseUnsubscribers.splice(0)) {
 			try {
 				unsubscribe();
@@ -610,7 +642,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		if (!client) return;
 		activity = null;
 		pushStatus();
-		if (/^(job_|watch_)/.test(String(event.toolName))) void refreshCounts();
+		if (/^(job_|watch_|Task)/.test(String(event.toolName))) void refreshCounts();
 	});
 
 	pi.on("model_select", async () => pushStatus());
@@ -710,6 +742,10 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		compacting = false;
 		compactAnnounced = false;
 		activity = null;
+		taskReader.forget();
+		tasks = 0;
+		tasksDone = 0;
+		taskItems = [];
 		// Every root session connects by default when a hub is configured on this
 		// machine; with no config the extension stays inert. /web stop lasts until
 		// the next session start or reload.

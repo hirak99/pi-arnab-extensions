@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -568,6 +568,30 @@ test("running jobs, watchers and subagents are reported by name, with subagent t
 		fake.events.emit("subagents:completed", { id: "s1" });
 		const rest = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.subagents === 1);
 		assert.deepEqual(agentOf(rest)?.subagentItems?.map((i) => i.name), ["check the schema"]);
+	});
+});
+
+test("the task list is read from the plugin's session file when a task tool ends, and again after a subagent finishes", async () => {
+	await withExtension(async ({ browser, fake, ctx, cwd }) => {
+		const file = join(cwd, ".pi", "tasks", `tasks-${KEY}.json`);
+		const task = (id: string, status: string, extra: Record<string, unknown> = {}) => ({ id, subject: `task ${id}`, description: "", status, blocks: [], blockedBy: [], metadata: {}, ...extra });
+		await mkdir(join(cwd, ".pi", "tasks"), { recursive: true });
+		await writeFile(file, JSON.stringify({ nextId: 4, tasks: [task("1", "completed"), task("2", "in_progress"), task("3", "pending", { blockedBy: ["2"] })] }));
+		await fake.fire("tool_execution_end", { toolName: "TaskCreate" }, ctx);
+		const first = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.tasks === 2);
+		assert.equal(agentOf(first)?.tasksDone, 1);
+		assert.deepEqual(agentOf(first)?.taskItems?.map((t) => `${t.id}:${t.state}`), ["2:in_progress", "3:pending", "1:completed"]);
+		assert.deepEqual(agentOf(first)?.taskItems?.[1]?.blockedBy, ["2"]);
+
+		// The task plugin updates the file on the same event that ends a subagent, so a later re-read catches it.
+		fake.events.emit("subagents:completed", { id: "s1" });
+		await writeFile(file, JSON.stringify({ nextId: 4, tasks: [task("1", "completed"), task("2", "completed"), task("3", "pending")] }));
+		const later = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.tasks === 1);
+		assert.equal(agentOf(later)?.tasksDone, 2);
+		assert.equal(agentOf(later)?.taskItems?.find((t) => t.id === "3")?.blockedBy, undefined, "a finished blocker is no longer shown");
+
+		// Other tools do not trigger a re-read.
+		await fake.fire("tool_execution_end", { toolName: "bash" }, ctx);
 	});
 });
 

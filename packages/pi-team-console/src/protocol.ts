@@ -135,6 +135,21 @@ export interface StatusItem {
 /** At most this many items per list are kept; the counts always cover everything. */
 export const STATUS_ITEMS_MAX = 10;
 
+export type TaskState = "pending" | "in_progress" | "completed";
+
+/** One task from the agent's task list (the pi-tasks plugin), as shown in the Tasks list. */
+export interface TaskItem {
+	id: string;
+	subject: string;
+	state: TaskState;
+	/** Open tasks this one waits for. */
+	blockedBy?: string[];
+	owner?: string;
+}
+
+/** At most this many tasks are kept per agent: open ones first, then the most recent completed. */
+export const TASK_ITEMS_MAX = 20;
+
 /** Live status reported by the bridge (all optional; merged by the hub). */
 export interface AgentStatus {
 	busy?: boolean;
@@ -149,6 +164,10 @@ export interface AgentStatus {
 	jobItems?: StatusItem[];
 	watchItems?: StatusItem[];
 	subagentItems?: StatusItem[];
+	/** Open (pending or in progress) and completed task counts, and the list behind them. */
+	tasks?: number;
+	tasksDone?: number;
+	taskItems?: TaskItem[];
 }
 
 export interface AgentSummary {
@@ -171,6 +190,10 @@ export interface AgentSummary {
 	jobs: number;
 	watches: number;
 	subagents: number;
+	/** Open and completed tasks, and the list behind them (at most TASK_ITEMS_MAX). */
+	tasks: number;
+	tasksDone: number;
+	taskItems?: TaskItem[];
 	/** What is running, for tooltips and the status lists (at most STATUS_ITEMS_MAX each). */
 	jobItems?: StatusItem[];
 	watchItems?: StatusItem[];

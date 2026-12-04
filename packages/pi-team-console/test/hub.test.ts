@@ -828,6 +828,36 @@ test("an agent whose own turn is idle but has running subagents is waiting, not 
 	}
 });
 
+test("task lists from a bridge are validated and bounded, and the counts pass through", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const bridge = await openBridge(fx);
+		const many = Array.from({ length: 40 }, (_, i) => ({ id: String(i), subject: `t${i}`, state: "pending" }));
+		bridge.send({
+			type: "status",
+			status: {
+				tasks: 40,
+				tasksDone: 3,
+				taskItems: [{ id: "x".repeat(50), subject: "s".repeat(500), state: "in_progress", blockedBy: ["1", 2, "y".repeat(50)], owner: "o".repeat(200) }, { id: "n", subject: "bad state", state: "weird" }, { id: 5, subject: "bad id", state: "pending" }, null, ...many] as never,
+			},
+		} satisfies BridgeToHub);
+		const m = await arnab.waitFor((x): x is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(x) && (agentOf(x)?.taskItems?.length ?? 0) > 0);
+		const agent = agentOf(m);
+		assert.equal(agent?.tasks, 40);
+		assert.equal(agent?.tasksDone, 3);
+		assert.equal(agent?.taskItems?.length, 20);
+		assert.deepEqual(agent?.taskItems?.[0], { id: "x".repeat(20), subject: "s".repeat(120), state: "in_progress", blockedBy: ["1", "y".repeat(20)], owner: "o".repeat(60) });
+		assert.equal(agent?.taskItems?.[1]?.id, "0", "invalid entries are dropped");
+		bridge.send({ type: "status", status: { tasks: 0, tasksDone: 0, taskItems: [] } } satisfies BridgeToHub);
+		await arnab.waitFor((x): x is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(x) && agentOf(x)?.tasks === 0 && agentOf(x)?.taskItems === undefined);
+		arnab.close();
+		bridge.close();
+	} finally {
+		await fx.cleanup();
+	}
+});
+
 test("status item lists from a bridge are bounded and cleaned before they reach browsers", async () => {
 	const fx = await fixture();
 	try {

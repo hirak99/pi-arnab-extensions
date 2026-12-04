@@ -12,10 +12,11 @@ import { WebSocket, WebSocketServer } from "ws";
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
 import type { ConsoleConfig, ConsolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
-import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, STATUS_ITEMS_MAX, excerpt } from "../protocol.ts";
+import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, STATUS_ITEMS_MAX, TASK_ITEMS_MAX, excerpt } from "../protocol.ts";
 import type {
 	AgentState,
 	StatusItem,
+	TaskItem,
 	AgentStatus,
 	AgentSummary,
 	BridgeToHub,
@@ -150,7 +151,26 @@ function cleanStatus(status: AgentStatus): AgentStatus {
 		}
 		return items;
 	};
-	const { jobItems, watchItems, subagentItems, ...rest } = status as AgentStatus & Record<string, unknown>;
+	const cleanTasks = (raw: unknown): TaskItem[] | undefined => {
+		if (!Array.isArray(raw)) return undefined;
+		const items: TaskItem[] = [];
+		for (const entry of raw.slice(0, TASK_ITEMS_MAX * 5)) {
+			if (items.length >= TASK_ITEMS_MAX) break;
+			if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || typeof entry.subject !== "string") continue;
+			if (entry.state !== "pending" && entry.state !== "in_progress" && entry.state !== "completed") continue;
+			const blockedBy = Array.isArray(entry.blockedBy) ? entry.blockedBy.filter((id: unknown): id is string => typeof id === "string").slice(0, 10).map((id: string) => id.slice(0, 20)) : [];
+			items.push({
+				id: entry.id.slice(0, 20),
+				subject: entry.subject.slice(0, 120),
+				state: entry.state,
+				...(blockedBy.length ? { blockedBy } : {}),
+				...(typeof entry.owner === "string" && entry.owner ? { owner: entry.owner.slice(0, 60) } : {}),
+			});
+		}
+		return items;
+	};
+	const { jobItems, watchItems, subagentItems, taskItems, ...rest } = status as AgentStatus & Record<string, unknown>;
+	const tasks = cleanTasks(taskItems);
 	const jobs = clean(jobItems);
 	const watches = clean(watchItems);
 	const subagents = clean(subagentItems);
@@ -159,6 +179,7 @@ function cleanStatus(status: AgentStatus): AgentStatus {
 		...(jobs ? { jobItems: jobs } : {}),
 		...(watches ? { watchItems: watches } : {}),
 		...(subagents ? { subagentItems: subagents } : {}),
+		...(tasks ? { taskItems: tasks } : {}),
 	};
 }
 
@@ -583,6 +604,9 @@ export class Hub {
 			jobs: status?.jobs ?? 0,
 			watches: status?.watches ?? 0,
 			subagents: status?.subagents ?? 0,
+			tasks: status?.tasks ?? 0,
+			tasksDone: status?.tasksDone ?? 0,
+			...(status?.taskItems?.length ? { taskItems: status.taskItems } : {}),
 			...(status?.jobItems?.length ? { jobItems: status.jobItems } : {}),
 			...(status?.watchItems?.length ? { watchItems: status.watchItems } : {}),
 			...(status?.subagentItems?.length ? { subagentItems: status.subagentItems } : {}),
