@@ -1,6 +1,7 @@
 // Agent list: search, team/status filters, pinned section, rows.
 import { titleFor, waitingText } from "./running.js";
 import { store, send, selectAgent } from "./store.js";
+import { showBoardTab } from "./board.js";
 import { esc, dur, plainInline } from "./render.js";
 
 const label = (a) => a.alias || a.name;
@@ -30,6 +31,7 @@ function row(a) {
 	const chips = [
 		a.flags > 0 ? `<span class="chip flag">⚑ ${a.flags}</span>` : "",
 		a.highlights > 0 ? `<span class="chip star">★ ${a.highlights}</span>` : "",
+		a.bookmarks > 0 ? `<span class="chip mark" data-bookmarks title="Your bookmarks here: open them">🔖 ${a.bookmarks}</span>` : "",
 		a.jobs > 0 ? `<span class="chip" title="${esc(titleFor(a, "jobs"))}">🧵 ${a.jobs}</span>` : "",
 		a.watches > 0 ? `<span class="chip" title="${esc(titleFor(a, "watches"))}">👀 ${a.watches}</span>` : "",
 		a.subagents > 0 ? `<span class="chip" title="${esc(titleFor(a, "subagents"))}">🤖 ${a.subagents}</span>` : "",
@@ -110,5 +112,7 @@ export function initSidebar() {
 			return;
 		}
 		selectAgent(key);
+		// The bookmark chip goes straight to this agent's bookmarks on the board.
+		if (e.target.closest("[data-bookmarks]")) showBoardTab("mine");
 	});
 }

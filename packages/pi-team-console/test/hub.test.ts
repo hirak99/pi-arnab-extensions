@@ -1203,3 +1203,50 @@ test("removing a user from the config forgets their subscriptions", async () => 
 		await fx.cleanup();
 	}
 });
+
+test("the agent summary counts the viewer's own open bookmarks only: others' bookmarks, removed and cleared ones do not count", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const johnny = await openBrowser(fx, (await login(fx, "johnny")).cookie ?? "");
+		const bridge = await openBridge(fx);
+		arnab.send({ type: "open", agentKey: KEY });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history", "history");
+		bridge.send({ type: "message", role: "assistant", text: "first" } satisfies BridgeToHub);
+		bridge.send({ type: "message", role: "assistant", text: "second" } satisfies BridgeToHub);
+		const idOf = async (text: string): Promise<string> =>
+			(await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.text === text, text)).message.id;
+		const ids = [await idOf("first"), await idOf("second")];
+		const bookmarks = (m: HubToBrowser) => (agentsMsg(m) ? agentOf(m)?.bookmarks : undefined);
+		const counts = async (client: typeof arnab, expected: number) => {
+			await client.next((m) => bookmarks(m) === expected, `bookmarks ${expected}`);
+		};
+
+		// Johnny bookmarks one message; Arnab's count stays 0.
+		johnny.send({ type: "open", agentKey: KEY });
+		johnny.send({ type: "mark", agentKey: KEY, messageId: ids[0] as string, kind: "bookmark", on: true });
+		await counts(johnny, 1);
+		assert.equal(fx.hub.store.flagSummary(KEY, "arnab").bookmarks, 0, "another person's bookmark is not mine");
+
+		// Arnab bookmarks two; each shows in his count only.
+		arnab.send({ type: "mark", agentKey: KEY, messageId: ids[0] as string, kind: "bookmark", on: true });
+		arnab.send({ type: "mark", agentKey: KEY, messageId: ids[1] as string, kind: "bookmark", on: true });
+		await counts(arnab, 2);
+		assert.deepEqual([fx.hub.store.flagSummary(KEY, "arnab").bookmarks, fx.hub.store.flagSummary(KEY, "johnny").bookmarks], [2, 1]);
+
+		// Removing one, and clearing one from the board, both lower it.
+		arnab.send({ type: "mark", agentKey: KEY, messageId: ids[1] as string, kind: "bookmark", on: false });
+		await counts(arnab, 1);
+		const mine = fx.hub.store.marksFor(KEY, "arnab").find((mark) => mark.kind === "bookmark" && mark.state === "set");
+		arnab.send({ type: "clearMark", markId: mine?.id ?? "" });
+		await counts(arnab, 0);
+		assert.equal(fx.hub.store.flagSummary(KEY, "johnny").bookmarks, 1, "Johnny's is untouched");
+
+		// Reviews and highlights are counted separately from bookmarks.
+		await postCard(bridge, "flag", "A question", undefined, ["all"]);
+		const summary = fx.hub.store.flagSummary(KEY, "arnab");
+		assert.deepEqual([summary.flags, summary.highlights, summary.bookmarks], [1, 0, 0]);
+	} finally {
+		await fx.cleanup();
+	}
+});

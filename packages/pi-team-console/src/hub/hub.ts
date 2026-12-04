@@ -722,6 +722,7 @@ export class Hub {
 			flags: flags.flags,
 			...(flags.flagTitle !== undefined ? { flagTitle: flags.flagTitle } : {}),
 			highlights: flags.highlights,
+			bookmarks: flags.bookmarks,
 			unread: muted ? 0 : await this.store.unread(user, key),
 			pinned: this.store.isPinned(user, key),
 			...(muted ? { muted: true } : {}),

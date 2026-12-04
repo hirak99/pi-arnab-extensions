@@ -368,18 +368,21 @@ export class HubStore {
 	}
 
 	/** The viewer's open flag count and newest flag title, and open highlights, counting only what is addressed to them. */
-	flagSummary(key: string, viewer: string): { flags: number; flagTitle?: string; highlights: number } {
+	flagSummary(key: string, viewer: string): { flags: number; flagTitle?: string; highlights: number; bookmarks: number } {
 		let flags = 0;
 		let flagTitle: string | undefined;
 		let highlights = 0;
+		let bookmarks = 0;
 		for (const mark of this.state.marks) {
-			if (mark.agentKey !== key || mark.kind === "bookmark" || !this.isFor(mark, viewer) || this.closure(mark, viewer)) continue;
+			// isFor() also keeps other people's bookmarks out: a bookmark is for its owner only.
+			if (mark.agentKey !== key || !this.isFor(mark, viewer) || this.closure(mark, viewer)) continue;
 			if (mark.kind === "flag") {
 				flags++;
 				flagTitle = mark.title;
-			} else highlights++;
+			} else if (mark.kind === "bookmark") bookmarks++;
+			else highlights++;
 		}
-		return { flags, ...(flagTitle !== undefined ? { flagTitle } : {}), highlights };
+		return { flags, ...(flagTitle !== undefined ? { flagTitle } : {}), highlights, bookmarks };
 	}
 
 	getMark(id: string): Mark | undefined {

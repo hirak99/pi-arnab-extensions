@@ -246,6 +246,8 @@ export interface AgentSummary {
 	flags: number;
 	flagTitle?: string;
 	highlights: number;
+	/** This viewer's own open bookmarks on the agent (bookmarks are private, so never anyone else's). */
+	bookmarks: number;
 	unread: number;
 	pinned: boolean;
 	/**

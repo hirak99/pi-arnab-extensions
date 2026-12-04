@@ -109,6 +109,7 @@ aside { grid-column:1; grid-row:2 / -1; background:var(--panel); border-right:1p
 .chip { font-size:11px; padding:1px 7px; border-radius:999px; background:var(--panel2); color:var(--muted); border:1px solid var(--line); white-space:nowrap; }
 .chip.flag { color:var(--flag); background:var(--flag-bg); border-color:#6b3d17; font-weight:700; }
 .chip.star { color:var(--star); }
+.chip.mark { cursor:pointer; } .chip.mark:hover { border-color:var(--accent); }
 .all-toggle { padding:10px 14px; font-size:12px; color:var(--muted); border-top:1px solid var(--line); margin-top:auto; }
 
 /* main chat */
