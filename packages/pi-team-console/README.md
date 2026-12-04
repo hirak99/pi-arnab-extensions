@@ -230,7 +230,7 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   - **Highlight**: the agent calls `web_highlight`, shown as `★ N`.
   - **Unread** per user; **Bookmark** 🔖 is private to you. An agent you have
     bookmarked shows a `🔖 N` chip in the sidebar (your own open bookmarks only,
-    never anyone else's); tapping it opens that agent's board on the Mine tab.
+    never anyone else's); the bookmarks themselves are on that agent's board, Mine tab.
   - Text tags such as `[Review Needed]` written in an ordinary message are
     just text; only the tools below create flags and highlights.
 - **Board** per agent: All (open items), Flags, Highlights, Mine and Cleared.

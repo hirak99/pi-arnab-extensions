@@ -90,13 +90,6 @@ function switchView(view) {
 	emit("view");
 }
 
-/** Opens the board on a tab (used by the sidebar's bookmark chip). On wide screens the board is always beside the chat. */
-export function showBoardTab(tab) {
-	store.boardTab = tab;
-	switchView("board");
-	renderBoard();
-}
-
 export function initBoard() {
 	$("board").addEventListener("click", (e) => {
 		const tab = e.target.closest("[data-tab]");
