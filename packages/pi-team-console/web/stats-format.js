@@ -33,20 +33,9 @@ export function formatValue(meter) {
 	return unit === "%" || unit === "°C" ? `${v}${unit}` : unit ? `${v} ${unit}` : v;
 }
 
-/** Index of the pinned source whose chip stays on a phone: the worst level, then the fullest bar, then the first. */
-export function worstPinned(sources) {
-	let best = -1;
-	let bestKey = [-1, -1];
-	sources.forEach((source, index) => {
-		if (!source.pinned) return;
-		const meter = primaryMeter(source);
-		const key = [RANK[sourceLevel(source)], meter ? (fillPercent(meter) ?? 0) : -1];
-		if (key[0] > bestKey[0] || (key[0] === bestKey[0] && key[1] > bestKey[1])) {
-			best = index;
-			bestKey = key;
-		}
-	});
-	return best;
+/** Index of the pinned source whose chip stays on a phone: the first one in the configured order, -1 when none. */
+export function firstPinned(sources) {
+	return sources.findIndex((source) => source.pinned);
 }
 
 /** "in 14h", "in 3d", "soon", or "" when the time is missing or past. */

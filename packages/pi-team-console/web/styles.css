@@ -276,7 +276,7 @@ kbd { background:var(--panel2); border:1px solid var(--line); border-radius:4px;
   .chead,.status,.runlist,.feed,.composer,.hint { padding-left:12px; padding-right:12px; }
   .cmdmenu { left:12px; right:12px; }
   .me .name { display:none; }
-  /* One chip on a phone: the pinned source in the worst state. The panel still shows everything. */
+  /* One chip on a phone: the first pinned source, in your configured order. The panel still shows everything. */
   .statsbar .schip:not(.keep) { display:none; } .statsbar .schip .sbar { width:26px; }
   .statspanel { top:56px; right:10px; left:10px; width:auto; }
   .status { flex-wrap:nowrap; overflow-x:auto; padding-top:6px; padding-bottom:6px; scrollbar-width:none; }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 // @ts-expect-error The browser modules are plain JavaScript without type declarations.
-import { ago, fillPercent, formatValue, primaryMeter, projectedPercent, sourceLevel, until, worstPinned } from "../web/stats-format.js";
+import { ago, fillPercent, formatValue, primaryMeter, projectedPercent, sourceLevel, until, firstPinned } from "../web/stats-format.js";
 
 const meter = (extra: Record<string, unknown> = {}) => ({ id: "m", label: "M", value: 50, level: "ok", ...extra });
 const source = (id: string, meters: unknown[], pinned = true) => ({ id, label: id, pinned, meters, stale: false });
@@ -36,16 +36,16 @@ test("values print with their unit and at most one decimal", () => {
 	assert.equal(formatValue(meter({ value: 1.4 })), "1.4");
 });
 
-test("on a phone the chip kept is the pinned one at the worst level, then the fullest", () => {
-	const ok = source("ok", [meter({ unit: "%", value: 10 })]);
-	const full = source("full", [meter({ unit: "%", value: 80 })]);
-	const crit = source("crit", [meter({ unit: "%", value: 30, level: "crit" })]);
+test("on a phone the chip kept is the first pinned source in configured order, whatever the levels", () => {
+	const calm = source("calm", [meter({ unit: "%", value: 10 })]);
+	const crit = source("crit", [meter({ unit: "%", value: 99, level: "crit" })]);
 	const unpinned = source("unpinned", [meter({ level: "crit", unit: "%", value: 99 })], false);
-	assert.equal(worstPinned([ok, full]), 1);
-	assert.equal(worstPinned([ok, full, crit]), 2);
-	assert.equal(worstPinned([unpinned, ok]), 1, "an unpinned source never takes the chip");
-	assert.equal(worstPinned([unpinned]), -1);
-	assert.equal(worstPinned([source("empty", [])]), 0, "a pinned source with no reading yet is still shown");
+	assert.equal(firstPinned([calm, crit]), 0, "a critical source later in the list does not take over");
+	assert.equal(firstPinned([crit, calm]), 0);
+	assert.equal(firstPinned([unpinned, calm, crit]), 1, "unpinned sources are skipped");
+	assert.equal(firstPinned([unpinned]), -1);
+	assert.equal(firstPinned([]), -1);
+	assert.equal(firstPinned([source("empty", [])]), 0, "a pinned source with no reading yet is still shown");
 });
 
 test("relative times", () => {

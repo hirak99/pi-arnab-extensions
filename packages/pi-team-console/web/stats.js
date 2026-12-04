@@ -1,7 +1,7 @@
 // Server stats: a few pinned chips in the header and a panel with everything, shown to every user.
 import { store, send } from "./store.js";
 import { esc } from "./render.js";
-import { ago, fillPercent, formatValue, primaryMeter, projectedPercent, sourceLevel, until, worstPinned } from "./stats-format.js";
+import { ago, fillPercent, formatValue, primaryMeter, projectedPercent, sourceLevel, until, firstPinned } from "./stats-format.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -35,7 +35,7 @@ export function renderStatsBar() {
 		closePanel();
 		return;
 	}
-	const keep = worstPinned(sources);
+	const keep = firstPinned(sources);
 	const pinned = sources.map((s, i) => (s.pinned ? chip(s, i === keep) : "")).join("");
 	// With nothing pinned the button is just a way into the panel.
 	button.innerHTML = pinned || `<span class="schip"><span class="slabel">📊 Stats</span></span>`;

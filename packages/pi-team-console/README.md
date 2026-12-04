@@ -127,7 +127,7 @@ configure `serverStats` in `config.json`:
   meter a pinned chip shows (else the first).
 - **Pinned** sources (`"pin": true`) show as a chip in the header; everything is
   in the panel that opens when you click the chips. On a phone only the pinned
-  source in the worst state shows. A source whose last run failed keeps its last
+  source (first in your configured order) shows; the level never reorders anything, it only colours the border. A source whose last run failed keeps its last
   good numbers, dimmed and marked stale with a short reason (the details go to the hub log).
 - Limits that keep the header readable: at most 12 sources, 3 pinned, 4 meters
   per source, 16-character source labels. A config over the limits is rejected.
