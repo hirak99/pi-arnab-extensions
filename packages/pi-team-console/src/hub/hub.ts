@@ -211,11 +211,11 @@ export class Hub {
 	/** Per bridge connection: the tail of its sequential message queue. */
 	private bridgeTails = new Map<WebSocket, Promise<void>>();
 	private stopped = false;
-	private readonly stats: StatsRunner;
+	private stats: StatsRunner;
 
 	constructor(options: HubOptions) {
 		this.options = options;
-		this.stats = new StatsRunner({ sources: options.config.serverStats.sources, onChange: () => this.broadcastStats(), ...(options.statsRun ? { run: options.statsRun } : {}) });
+		this.stats = this.newStatsRunner();
 		this.throttle = options.throttle ?? new LoginThrottle();
 		this.store = new HubStore(options.paths, options.config.history.maxMessagesPerAgent);
 		this.sessions = new SessionStore(options.paths.sessionsFile);
@@ -228,6 +228,19 @@ export class Hub {
 			this.vendor = defaults.files;
 			this.fontsDir = defaults.fontsDir;
 		}
+	}
+
+	private newStatsRunner(): StatsRunner {
+		const { statsRun } = this.options;
+		const runner: StatsRunner = new StatsRunner({
+			sources: this.options.config.serverStats.sources,
+			// A runner replaced by a config reload may still finish a run; its late results are ignored.
+			onChange: () => {
+				if (this.stats === runner) this.broadcastStats();
+			},
+			...(statsRun ? { run: statsRun } : {}),
+		});
+		return runner;
 	}
 
 	get port(): number {
@@ -300,7 +313,8 @@ export class Hub {
 	 * Applies a re-read config without restarting: users (added, removed, changed
 	 * password or name) and the history size take effect immediately. A removed
 	 * user, or one whose password changed, is signed out everywhere. The listening
-	 * address and `secure` need a restart, so they are only reported.
+	 * address and `secure` need a restart, so they are only reported. Changed
+	 * `serverStats` sources take effect at once; readings start again from scratch.
 	 */
 	async reloadConfig(next: ConsoleConfig): Promise<ConfigReload> {
 		const previous = this.options.config;
@@ -315,6 +329,12 @@ export class Hub {
 			server: restartRequired ? previous.server : next.server,
 		};
 		this.store.setMaxMessages(next.history.maxMessagesPerAgent);
+		if (JSON.stringify(previous.serverStats) !== JSON.stringify(next.serverStats)) {
+			this.stats.stop();
+			this.stats = this.newStatsRunner();
+			this.stats.setViewers(this.browsers.size);
+			this.broadcastStats();
+		}
 		for (const id of [...removed, ...passwordChanged]) {
 			await this.sessions.destroyUser(id);
 			for (const browser of this.browsers) if (browser.user.id === id) browser.ws.close(4003, "signed out");

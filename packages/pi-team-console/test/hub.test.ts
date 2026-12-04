@@ -966,3 +966,25 @@ test("a hub with no stats configured sends none and ignores refresh requests", a
 		await fx.cleanup();
 	}
 });
+
+test("reloading the config swaps the stats sources: viewers get the new list at once and the old runner stays quiet", async () => {
+	const fx = await fixture(undefined, undefined, {
+		serverStats: { sources: [{ id: "old", label: "Old", pin: true, everySeconds: 3600, timeoutSeconds: 5, builtin: "cpu" }] },
+		statsRun: async (source) => ({ meters: [{ id: "m", label: source.label, value: 1 }] }),
+	});
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie as string);
+		await arnab.waitFor((m) => statsOf(m) && m.sources[0]?.meters.length === 1, "old source reading");
+		const current = (fx.hub as any).options.config as ConsoleConfig;
+		const swapped = arnab.next((m) => statsOf(m) && m.sources[0]?.id === "new", "new source list");
+		await fx.hub.reloadConfig({ ...current, serverStats: { sources: [{ id: "new", label: "New", pin: false, everySeconds: 3600, timeoutSeconds: 5, builtin: "gpu" }] } });
+		const message = (await swapped) as Extract<HubToBrowser, { type: "stats" }>;
+		assert.deepEqual(message.sources.map((s) => s.id), ["new"]);
+		await arnab.waitFor((m) => statsOf(m) && m.sources[0]?.id === "new" && m.sources[0].meters.length === 1, "new source reading, started for the connected viewer");
+		const none = arnab.next((m) => statsOf(m) && m.sources.length === 0, "emptied list");
+		await fx.hub.reloadConfig({ ...current, serverStats: { sources: [] } });
+		await none;
+	} finally {
+		await fx.cleanup();
+	}
+});

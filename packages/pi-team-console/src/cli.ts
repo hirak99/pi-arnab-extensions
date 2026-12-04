@@ -27,7 +27,7 @@ Usage:
   pi-team-console init [--user <id>] [--name <display name>]   create a starter config with a first user
   pi-team-console add-user <id> [--name <display name>]        add a user, or change a user's password
   pi-team-console serve                                        run the hub (foreground; use a service manager;
-                                                               SIGHUP reloads users and history size)
+                                                               SIGHUP reloads users, history size and server stats)
 
 Options for init and add-user:
   --password-stdin    read the password from stdin instead of prompting
