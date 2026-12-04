@@ -44,13 +44,20 @@ aside { grid-column:1; grid-row:2 / -1; background:var(--panel); border-right:1p
 .agent { display:grid; grid-template-columns:14px 12px minmax(0,1fr) auto; gap:9px; padding:10px 12px; cursor:pointer; border-left:3px solid transparent; align-items:start; }
 .agent:hover { background:var(--panel2); }
 .agent.sel { background:var(--accent-bg); border-left-color:var(--accent); }
-.agent.flagged { border-left-color:var(--flag); }
+/* Agents with something for you: an open review (orange) outranks a highlight (yellow). */
+.agent.flagged { border-left-color:var(--flag); background:linear-gradient(90deg, rgba(251,146,60,.32), rgba(251,146,60,.06) 80%); }
+.agent.starred { border-left-color:var(--star); background:linear-gradient(90deg, rgba(250,204,21,.22), rgba(250,204,21,.04) 80%); }
+.agent.flagged:hover, .agent.starred:hover { background:var(--panel2); }
+.agent.sel.flagged { background:linear-gradient(90deg, rgba(251,146,60,.40), var(--accent-bg) 80%); }
+.agent.sel.starred { background:linear-gradient(90deg, rgba(250,204,21,.30), var(--accent-bg) 80%); }
 .ctl { display:flex; flex-direction:column; align-items:center; gap:6px; }
 .mute { color:var(--muted); opacity:0; cursor:pointer; font-size:12px; filter:grayscale(1); }
 .agent:hover .mute { opacity:.7; } .agent.muted .mute { opacity:1; filter:none; }
 @media (hover:none) { .agent .mute { opacity:.35; } .agent.muted .mute { opacity:1; } }
 .agent.muted { opacity:.6; }
 .agent.muted.sel, .agent.muted:hover { opacity:.9; }
+/* Muted only silences unread dots: open reviews and highlights stay clearly visible. */
+.agent.muted.flagged, .agent.muted.starred { opacity:.85; }
 .mutedhead { cursor:pointer; padding-top:12px; user-select:none; display:flex; align-items:center; gap:6px; }
 .mutedhead:hover { color:var(--text); }
 .mutebtn { filter:grayscale(1); opacity:.7; } .mutebtn.on { filter:none; opacity:1; }

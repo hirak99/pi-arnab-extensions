@@ -34,7 +34,7 @@ function row(a) {
 		a.watches > 0 ? `<span class="chip" title="${esc(titleFor(a, "watches"))}">👀 ${a.watches}</span>` : "",
 		a.subagents > 0 ? `<span class="chip" title="${esc(titleFor(a, "subagents"))}">🤖 ${a.subagents}</span>` : "",
 	].join("");
-	const cls = ["agent", a.key === store.selected ? "sel" : "", a.flags > 0 ? "flagged" : "", a.pinned ? "pinned" : "", a.muted ? "muted" : ""].join(" ");
+	const cls = ["agent", a.key === store.selected ? "sel" : "", a.flags > 0 ? "flagged" : a.highlights > 0 ? "starred" : "", a.pinned ? "pinned" : "", a.muted ? "muted" : ""].join(" ");
 	return `<div class="${cls}" data-key="${esc(a.key)}">
 		<span class="ctl"><span class="pin" title="${a.pinned ? "Unpin" : "Pin to top"}">📌</span><span class="mute" title="${a.muted ? "Unmute" : "Mute unread dots"}">🔕</span></span><div class="dot ${esc(a.state)}" title="${esc(a.state)}"></div>
 		<div><div class="alias${unread ? " unread" : ""}">${esc(label(a))}${unread ? '<span class="udot"></span>' : ""}</div>
