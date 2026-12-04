@@ -16,11 +16,9 @@
   },
   "pi": {
     "extensions": [
-      "./packages/discord-remote/extensions/index.ts",
       "./packages/agentic-team/src/index.ts",
       "./packages/pi-background-jobs/src/index.ts",
-      "./packages/pi-watch/src/index.ts",
-      "./packages/pi-team-console/src/bridge/index.ts"
+      "./packages/pi-watch/src/index.ts"
     ]
   }
 }

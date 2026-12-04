@@ -25,7 +25,7 @@
   ],
   "pi": {
     "extensions": [
-      "./dist"
+      "./extensions/index.ts"
     ],
     "image": "https://raw.githubusercontent.com/t2o2/pi-discord-remote/main/assets/banner.jpeg"
   },
