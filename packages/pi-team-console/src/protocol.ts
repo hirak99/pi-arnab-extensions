@@ -200,6 +200,9 @@ export interface AgentStatus {
 	model?: string | null;
 	thinking?: string | null;
 	contextPercent?: number | null;
+	/** Pi's estimate of the tokens in context, null/absent when unknown (just after a compaction). */
+	contextTokens?: number | null;
+	contextWindow?: number | null;
 	jobs?: number;
 	watches?: number;
 	subagents?: number;
@@ -229,6 +232,8 @@ export interface AgentSummary {
 	model?: string;
 	thinking?: string;
 	contextPercent?: number;
+	contextTokens?: number;
+	contextWindow?: number;
 	jobs: number;
 	watches: number;
 	subagents: number;

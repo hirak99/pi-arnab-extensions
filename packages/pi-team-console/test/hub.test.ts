@@ -1250,3 +1250,23 @@ test("the agent summary counts the viewer's own open bookmarks only: others' boo
 		await fx.cleanup();
 	}
 });
+
+test("context token counts from a bridge reach browsers only as sane whole numbers", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const bridge = await openBridge(fx, KEY, { busy: false, contextPercent: 59, contextTokens: 118432, contextWindow: 200000 });
+		const good = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.contextTokens === 118432);
+		assert.deepEqual([agentOf(good)?.contextTokens, agentOf(good)?.contextWindow], [118432, 200000]);
+
+		for (const bad of [{ contextTokens: -5, contextWindow: 0 }, { contextTokens: 1.5, contextWindow: "200000" }, { contextTokens: Number.MAX_VALUE, contextWindow: null }]) {
+			const next = arnab.next((m) => agentsMsg(m) && agentOf(m)?.contextTokens === undefined && agentOf(m)?.contextWindow === undefined, JSON.stringify(bad));
+			bridge.send({ type: "status", status: { busy: true, ...bad } } as unknown as BridgeToHub); // deliberately malformed
+			await next;
+			bridge.send({ type: "status", status: { busy: false, contextTokens: 7, contextWindow: 10 } } satisfies BridgeToHub);
+			await arnab.next((m) => agentsMsg(m) && agentOf(m)?.contextTokens === 7, "recovers");
+		}
+	} finally {
+		await fx.cleanup();
+	}
+});

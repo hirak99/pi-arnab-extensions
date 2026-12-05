@@ -708,6 +708,9 @@ export class Hub {
 			...(status?.model ? { model: status.model } : {}),
 			...(status?.thinking ? { thinking: status.thinking } : {}),
 			...(typeof status?.contextPercent === "number" ? { contextPercent: status.contextPercent } : {}),
+			// Token counts are shown to people, so only sane whole numbers pass.
+			...(Number.isSafeInteger(status?.contextTokens) && (status?.contextTokens as number) >= 0 ? { contextTokens: status?.contextTokens as number } : {}),
+			...(Number.isSafeInteger(status?.contextWindow) && (status?.contextWindow as number) > 0 ? { contextWindow: status?.contextWindow as number } : {}),
 			jobs: status?.jobs ?? 0,
 			watches: status?.watches ?? 0,
 			subagents: status?.subagents ?? 0,

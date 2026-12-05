@@ -191,7 +191,10 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   subagents, model and thinking level, context usage. Tapping the jobs,
   watchers or subagents pill opens a list of what is running (name, how long,
   and for subagents their type and tokens used so far, cache reads excluded);
-  hovering a pill or a sidebar chip shows the same as a tooltip. The "waiting"
+  tapping the context pill shows the exact numbers (tokens used of the window,
+  tokens left, model; "unknown" right after a compaction, until the next
+  response; it is Pi's estimate, so it can differ a little from the provider's
+  count); hovering a pill or a sidebar chip shows the same as a tooltip. The "waiting"
   state names the subagents. Lists keep at most 10 items per kind and show
   "…and N more" beyond that. Watcher commands are never sent, only name, mode
   and interval. Jobs and watchers are named by the `pi-background-jobs` and

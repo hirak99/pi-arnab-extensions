@@ -1,6 +1,7 @@
 // What is running for an agent: names for tooltips, the waiting text, and the list opened from the status pills.
 import { store, on, selectedAgent } from "./store.js";
 import { esc } from "./render.js";
+import { contextLines, hasContext } from "./context-format.js";
 
 export const KINDS = {
 	jobs: { icon: "🧵", one: "job", many: "jobs", count: "jobs", items: "jobItems" },
@@ -91,12 +92,21 @@ function listHtml(agent, kind, now) {
 	return `<div class="rhead"><b>${icon} ${head}</b><button class="rclose" title="Close">✕</button></div><ul>${rows}</ul>${more > 0 ? `<div class="rmore">…and ${more} more</div>` : ""}`;
 }
 
+function contextHtml(agent) {
+	const rows = contextLines(agent)
+		.map((line) => (line.main ? `<div class="cmain">${esc(line.main)}</div>` : `<div class="rmeta">${esc(line.sub)}</div>`))
+		.join("");
+	return `<div class="rhead"><b>🧠 Context</b><button class="rclose" title="Close">✕</button></div>${rows}`;
+}
+
 export function renderRunlist() {
 	const panel = document.getElementById("runlist");
 	const agent = selectedAgent();
-	if (store.runOpen && !(agent && itemsOf(agent, store.runOpen).length)) store.runOpen = null;
+	const kind = store.runOpen;
+	const available = !kind ? false : kind === "context" ? hasContext(agent) : Boolean(agent && itemsOf(agent, kind).length);
+	if (kind && !available) store.runOpen = null;
 	panel.hidden = !store.runOpen;
-	panel.innerHTML = store.runOpen ? listHtml(agent, store.runOpen, Date.now()) : "";
+	panel.innerHTML = !store.runOpen ? "" : store.runOpen === "context" ? contextHtml(agent) : listHtml(agent, store.runOpen, Date.now());
 }
 
 export function initRunning(onChange) {

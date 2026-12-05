@@ -515,6 +515,7 @@ test("job and watch counts come from the status APIs without polling", async () 
 		const status = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.jobs === 1 && agentOf(m)?.watches === 1);
 		assert.equal(agentOf(status)?.model, "anthropic/sonnet");
 		assert.equal(agentOf(status)?.contextPercent, 10);
+		assert.deepEqual([agentOf(status)?.contextTokens, agentOf(status)?.contextWindow], [100, 1000]);
 
 		fake.events.emit("subagents:started", { id: "s1" });
 		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.subagents === 1);

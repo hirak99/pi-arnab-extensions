@@ -102,9 +102,13 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	function currentStatus(): AgentStatus {
 		const ctx = ctxRef;
 		let contextPercent: number | undefined;
+		let contextTokens: number | undefined;
+		let contextWindow: number | undefined;
 		try {
 			const usage = ctx?.getContextUsage?.();
 			if (typeof usage?.percent === "number") contextPercent = Math.round(usage.percent);
+			if (typeof usage?.tokens === "number") contextTokens = Math.round(usage.tokens);
+			if (typeof usage?.contextWindow === "number" && usage.contextWindow > 0) contextWindow = Math.round(usage.contextWindow);
 		} catch {
 			// Context usage is best-effort.
 		}
@@ -122,6 +126,8 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 			...(model ? { model } : {}),
 			...(thinking ? { thinking } : {}),
 			...(contextPercent !== undefined ? { contextPercent } : {}),
+			...(contextTokens !== undefined ? { contextTokens } : {}),
+			...(contextWindow !== undefined ? { contextWindow } : {}),
 			jobs,
 			watches,
 			subagents: subagents.size,

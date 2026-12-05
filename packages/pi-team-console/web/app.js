@@ -8,6 +8,7 @@ import { initComposer, renderComposer } from "./composer.js";
 import { initViewport } from "./viewport.js";
 import { initReading } from "./reading.js";
 import { initPush, syncPush, pushOffForSignOut, renderPushPrefs } from "./push.js";
+import { hasContext } from "./context-format.js";
 import { initStats, renderStatsBar } from "./stats.js";
 import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, itemsOf } from "./running.js";
 
@@ -55,9 +56,13 @@ function renderStatus() {
 			if (a[KINDS[kind].count] > 0) pills.push(runPill(a, kind, "", `${KINDS[kind].icon} ${countText(a, kind)}`));
 		}
 		if (a.model) pills.push(`<span class="pill">${esc(a.model)}${a.thinking ? ` · thinking: ${esc(a.thinking)}` : ""}</span>`);
-		if (typeof a.contextPercent === "number") {
-			const p = Math.max(0, Math.min(100, Math.round(a.contextPercent)));
-			pills.push(`<span class="pill">context <span class="bar"><i class="${p >= 90 ? "crit" : p >= 75 ? "hot" : ""}" style="width:${p}%"></i></span> ${p}%</span>`);
+		if (hasContext(a)) {
+			const open = store.runOpen === "context";
+			const attrs = `data-run="context" role="button" tabindex="0" aria-expanded="${open}" title="Click for the exact numbers"`;
+			if (typeof a.contextPercent === "number") {
+				const p = Math.max(0, Math.min(100, Math.round(a.contextPercent)));
+				pills.push(`<span class="pill run${open ? " open" : ""}" ${attrs}>context <span class="bar"><i class="${p >= 90 ? "crit" : p >= 75 ? "hot" : ""}" style="width:${p}%"></i></span> ${p}%</span>`);
+			} else pills.push(`<span class="pill run${open ? " open" : ""}" ${attrs}>context —</span>`);
 		}
 	}
 	$("status").innerHTML = pills.join("");
