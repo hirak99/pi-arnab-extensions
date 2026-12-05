@@ -1122,6 +1122,21 @@ export class Hub {
 				this.send(browser.ws, { type: "history", agentKey: key, messages, marks: this.store.marksFor(key, user.id), hasMore, older: true });
 				return;
 			}
+			case "newer": {
+				const key = keyOf(message.agentKey);
+				if (!key || typeof message.afterSeq !== "number") return;
+				const { messages, hasNewer } = await this.store.newer(key, message.afterSeq, OLDER_PAGE);
+				this.send(browser.ws, { type: "history", agentKey: key, messages, marks: this.store.marksFor(key, user.id), hasMore: false, hasNewer, newer: true });
+				return;
+			}
+			case "around": {
+				const key = keyOf(message.agentKey);
+				if (!key || typeof message.messageId !== "string") return;
+				const window = await this.store.around(key, message.messageId);
+				if (!window) return fail("That message is no longer in the history.");
+				this.send(browser.ws, { type: "history", agentKey: key, messages: window.messages, marks: this.store.marksFor(key, user.id), hasMore: window.hasMore, hasNewer: window.hasNewer, around: message.messageId });
+				return;
+			}
 			case "send": {
 				const key = keyOf(message.agentKey);
 				const text = typeof message.text === "string" ? message.text.trim() : "";

@@ -1270,3 +1270,58 @@ test("context token counts from a bridge reach browsers only as sane whole numbe
 		await fx.cleanup();
 	}
 });
+
+test("windows of history: around a message, and the messages after a sequence number", async () => {
+	const fx = await fixture();
+	try {
+		const store = fx.hub.store;
+		const ids: string[] = [];
+		for (let i = 1; i <= 40; i++) ids.push((await store.appendMessage(KEY, { role: "assistant", text: `m${i}` })).id);
+
+		const mid = (await store.around(KEY, ids[19] as string, 3, 4)) as NonNullable<Awaited<ReturnType<typeof store.around>>>;
+		assert.deepEqual(mid.messages.map((m) => m.text), ["m17", "m18", "m19", "m20", "m21", "m22", "m23", "m24"]);
+		assert.deepEqual([mid.hasMore, mid.hasNewer], [true, true]);
+
+		const top = (await store.around(KEY, ids[0] as string, 3, 4)) as NonNullable<Awaited<ReturnType<typeof store.around>>>;
+		assert.deepEqual([top.messages[0]?.text, top.messages.length, top.hasMore, top.hasNewer], ["m1", 5, false, true]);
+		const bottom = (await store.around(KEY, ids[39] as string, 3, 4)) as NonNullable<Awaited<ReturnType<typeof store.around>>>;
+		assert.deepEqual([bottom.messages.at(-1)?.text, bottom.hasMore, bottom.hasNewer], ["m40", true, false]);
+		assert.equal(await store.around(KEY, "no-such-message"), undefined);
+
+		const after = await store.newer(KEY, (mid.messages.at(-1) as ChatMessage).seq, 5);
+		assert.deepEqual(after.messages.map((m) => m.text), ["m25", "m26", "m27", "m28", "m29"]);
+		assert.equal(after.hasNewer, true);
+		const last = await store.newer(KEY, (await store.tail(KEY, 3)).messages[0]?.seq ?? 0, 5);
+		assert.deepEqual([last.messages.map((m) => m.text), last.hasNewer], [["m39", "m40"], false]);
+		assert.deepEqual(await store.newer(KEY, 10_000, 5), { messages: [], hasNewer: false }, "nothing is newer than the newest");
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("a browser can ask for a window around a message and for what follows; a trimmed message is reported", async () => {
+	const fx = await fixture();
+	try {
+		const ids: string[] = [];
+		for (let i = 1; i <= 30; i++) ids.push((await fx.hub.store.appendMessage(KEY, { role: "assistant", text: `m${i}` })).id);
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		arnab.send({ type: "open", agentKey: KEY });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history");
+
+		arnab.send({ type: "around", agentKey: KEY, messageId: ids[4] as string });
+		const win = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history" && m.around === ids[4]);
+		assert.deepEqual([win.messages[0]?.text, win.messages.at(-1)?.text, win.hasMore, win.hasNewer], ["m1", "m30", false, false], "a short history fits in one window");
+		assert.ok(win.messages.some((m) => m.id === ids[4]));
+
+		arnab.send({ type: "newer", agentKey: KEY, afterSeq: (win.messages[27] as ChatMessage).seq });
+		const page = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "history" }> => m.type === "history" && m.newer === true);
+		assert.deepEqual([page.messages.map((m) => m.text), page.hasNewer, page.hasMore], [["m29", "m30"], false, false]);
+
+		arnab.send({ type: "around", agentKey: KEY, messageId: "trimmed-away" });
+		const refused = await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "error" }> => m.type === "error");
+		assert.match(refused.message, /no longer in the history/);
+		arnab.close();
+	} finally {
+		await fx.cleanup();
+	}
+});

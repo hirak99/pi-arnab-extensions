@@ -305,6 +305,25 @@ export class HubStore {
 		return { messages: messages.slice(-limit), hasMore: messages.length > limit };
 	}
 
+	/** The messages after `afterSeq`, oldest first, at most `limit`. */
+	async newer(key: string, afterSeq: number, limit = 100): Promise<{ messages: ChatMessage[]; hasNewer: boolean }> {
+		const messages = await this.history(key);
+		// Sequence numbers ascend, so the first newer message is found from the end.
+		let start = messages.length;
+		while (start > 0 && (messages[start - 1] as ChatMessage).seq > afterSeq) start--;
+		return { messages: messages.slice(start, start + limit), hasNewer: messages.length > start + limit };
+	}
+
+	/** A window around one message (`before` messages before it, `after` after it), or undefined when it is no longer in the history. */
+	async around(key: string, id: string, before = 60, after = 60): Promise<{ messages: ChatMessage[]; hasMore: boolean; hasNewer: boolean } | undefined> {
+		const messages = await this.history(key);
+		const index = messages.findIndex((message) => message.id === id);
+		if (index < 0) return undefined;
+		const start = Math.max(0, index - before);
+		const end = Math.min(messages.length, index + after + 1);
+		return { messages: messages.slice(start, end), hasMore: start > 0, hasNewer: end < messages.length };
+	}
+
 	async getMessage(key: string, id: string): Promise<ChatMessage | undefined> {
 		return (await this.history(key)).find((message) => message.id === id);
 	}

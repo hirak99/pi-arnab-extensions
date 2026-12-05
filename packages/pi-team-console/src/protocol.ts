@@ -349,6 +349,12 @@ export type HubToBrowser =
 			hasMore: boolean;
 			/** True for a reply to `older`; the client prepends instead of replacing. */
 			older?: boolean;
+			/** True when newer messages exist after the last returned one (a window in the middle of the history). */
+			hasNewer?: boolean;
+			/** True for a reply to `newer`; the client appends. */
+			newer?: boolean;
+			/** Set on a reply to `around`: the window replaces the loaded messages and this message is shown. */
+			around?: string;
 	  }
 	| { type: "message"; agentKey: string; message: ChatMessage }
 	| { type: "marks"; agentKey: string; marks: Mark[] }
@@ -358,6 +364,10 @@ export type BrowserToHub =
 	| { type: "refreshStats" }
 	| { type: "open"; agentKey: string }
 	| { type: "older"; agentKey: string; beforeSeq: number }
+	/** The messages after `afterSeq`, for scrolling down from a window in the middle of the history. */
+	| { type: "newer"; agentKey: string; afterSeq: number }
+	/** A window of the history around one message, for jumping to a message that is not loaded. */
+	| { type: "around"; agentKey: string; messageId: string }
 	| {
 			type: "send";
 			agentKey: string;
