@@ -1,6 +1,7 @@
 // Chat feed: message rendering, marks, folding, scrolling, older-history paging, read cursor.
 import { store, send, emit, nameOf, agentLabel, selectedAgent, toast } from "./store.js";
 import { chipClasses, stateText, toggleOpenTool } from "./tool-format.js";
+import { latestLabel, liveAction, needsMoreNewer, showLatest, wantsNewer } from "./history-window.js";
 import { esc, renderInline, renderMarkdown, stripTagLine, parseTags, fmtTime, dur } from "./render.js";
 
 const $ = (id) => document.getElementById(id);
@@ -129,6 +130,7 @@ function feedHtml() {
 	let newestId;
 	for (const m of store.messages) if (m.role === "assistant") newestId = m.id;
 	let html = `<div class="older">${store.hasMore ? "Loading earlier messages…" : "Start of conversation"}</div>`;
+	const tail = store.hasNewer ? '<div class="older">Scroll down for newer messages</div>' : "";
 	const list = store.messages;
 	for (let i = 0; i < list.length; i++) {
 		const m = list[i];
@@ -149,7 +151,7 @@ function feedHtml() {
 		else if (m.role === "note") html += `<div class="note"><div class="md">${md(m.id, m.text, false)}</div></div>`;
 		else html += botHtml(m, marks, newestId);
 	}
-	return html;
+	return html + tail;
 }
 
 function toggleTool(id) {
@@ -193,15 +195,111 @@ export function renderFeed(mode = "keep") {
 	const feed = $("feed");
 	const prevTop = feed.scrollTop;
 	const prevHeight = feed.scrollHeight;
-	if (mode === "replace") stick = true;
+	// "reveal": a window around a jumped-to message; the caller scrolls to it.
+	if (mode === "replace") stick = !store.hasNewer;
+	if (mode === "reveal") stick = false;
 	feed.innerHTML = feedHtml();
 	applyFolding();
 	if (mode === "replace" || (mode === "append" && stick)) feed.scrollTop = feed.scrollHeight;
 	else if (mode === "prepend") feed.scrollTop = prevTop + (feed.scrollHeight - prevHeight);
-	else feed.scrollTop = prevTop;
+	else if (mode !== "reveal") feed.scrollTop = prevTop;
 	lastTop = feed.scrollTop;
-	checkOlder();
+	if (stick && !store.hasNewer) store.newCount = 0;
+	// After "reveal" the caller scrolls first; the scroll event then pages in whatever is needed.
+	if (mode !== "reveal") {
+		checkOlder();
+		checkNewer();
+	}
+	updateLatest();
 	scheduleRead();
+}
+
+const distanceFromBottom = () => {
+	const feed = $("feed");
+	return feed.scrollHeight - feed.scrollTop - feed.clientHeight;
+};
+
+/** The "Latest" button: shown in a window or well above the bottom, counting what arrived meanwhile. */
+export function updateLatest() {
+	const button = $("latest");
+	const feed = $("feed");
+	const visible =
+		Boolean(store.selected) && store.loaded && feed.offsetParent !== null && showLatest({ hasNewer: store.hasNewer, distanceFromBottom: distanceFromBottom(), clientHeight: feed.clientHeight });
+	button.hidden = !visible;
+	if (visible) button.textContent = latestLabel(store.newCount);
+}
+
+/** Back to the newest message: scroll down when it is loaded, otherwise load the newest page again. */
+export function goLatest() {
+	if (!store.selected) return;
+	store.newCount = 0;
+	if (store.hasNewer) {
+		send({ type: "open", agentKey: store.selected });
+		return;
+	}
+	// Instant: a smooth scroll would fall behind messages arriving meanwhile.
+	stick = true;
+	const feed = $("feed");
+	feed.scrollTop = feed.scrollHeight;
+	updateLatest();
+}
+
+function checkNewer() {
+	const feed = $("feed");
+	if (!store.selected || !store.loaded || !store.messages.length || feed.offsetParent === null) return;
+	if (!wantsNewer({ hasNewer: store.hasNewer, loading: store.loadingNewer, distanceFromBottom: distanceFromBottom(), clientHeight: feed.clientHeight })) return;
+	store.loadingNewer = true;
+	send({ type: "newer", agentKey: store.selected, afterSeq: store.messages[store.messages.length - 1].seq });
+}
+
+/** Asks for the messages after the last loaded one when live messages have been seen that are not shown. */
+export function catchUp() {
+	const lastSeq = store.messages[store.messages.length - 1]?.seq;
+	if (store.loadingNewer || !needsMoreNewer({ hasNewer: false, lastSeq, latestSeqSeen: store.latestSeqSeen })) return;
+	store.hasNewer = true;
+	store.loadingNewer = true;
+	renderFeed("keep");
+	send({ type: "newer", agentKey: store.selected, afterSeq: lastSeq ?? 0 });
+}
+
+/** A page of messages after the last loaded one has arrived. */
+export function onNewerPage(m) {
+	store.loadingNewer = false;
+	const have = new Set(store.messages.map((x) => x.id));
+	store.messages = [...store.messages, ...m.messages.filter((x) => !have.has(x.id))];
+	store.hasNewer = Boolean(m.hasNewer);
+	const lastSeq = store.messages[store.messages.length - 1]?.seq;
+	// An empty page from a hub that has nothing newer settles it, so it is not asked for again in a loop.
+	if (!m.messages.length && !m.hasNewer && lastSeq !== undefined) store.latestSeqSeen = lastSeq;
+	// Live messages that arrived while the window was in the middle were not shown: ask again for them.
+	if (needsMoreNewer({ hasNewer: store.hasNewer, lastSeq, latestSeqSeen: store.latestSeqSeen })) store.hasNewer = true;
+	renderFeed("keep");
+}
+
+/** A live message from the agent: shown when it follows the last loaded message, otherwise counted or fetched. */
+export function onLiveMessage(message) {
+	store.latestSeqSeen = Math.max(store.latestSeqSeen, message.seq);
+	const lastSeq = store.messages[store.messages.length - 1]?.seq;
+	const action = liveAction({ hasNewer: store.hasNewer, lastSeq }, message);
+	if (action === "append") {
+		store.messages.push(message);
+		renderFeed("append");
+		// Scrolled up in the normal feed: the message is there, but the user should know.
+		if (!stick && message.role !== "tool") {
+			store.newCount++;
+			updateLatest();
+		}
+		return;
+	}
+	if (message.role !== "tool") store.newCount++;
+	if (action === "fetch") {
+		store.hasNewer = true;
+		if (!store.loadingNewer) {
+			store.loadingNewer = true;
+			send({ type: "newer", agentKey: store.selected, afterSeq: lastSeq ?? 0 });
+		}
+		renderFeed("keep");
+	} else updateLatest(); // counted only: the shown messages stay as they are (and keep a flash running)
 }
 
 /** Re-apply scroll after the feed was hidden (phone Board tab). */
@@ -230,6 +328,8 @@ function doRead() {
 	const feed = $("feed");
 	if (!key || !store.loaded || document.visibilityState !== "visible" || feed.offsetParent === null) return;
 	if (feed.scrollHeight - feed.scrollTop - feed.clientHeight > 80) return;
+	// A window in the middle of the history: what lies below it has not been seen.
+	if (store.hasNewer) return;
 	const last = store.messages[store.messages.length - 1];
 	if (!last || (readSent.get(key) ?? -1) >= last.seq) return;
 	if (send({ type: "read", agentKey: key, upToSeq: last.seq })) readSent.set(key, last.seq);
@@ -251,6 +351,7 @@ export function startQuote(messageId) {
 	emit("quote");
 }
 
+/** Bring a message into view. One that is not loaded is fetched with a window of history around it first. */
 export function jumpTo(messageId) {
 	// Coming from the board (narrow screens), the feed was hidden and is only now laid out. Showing
 	// it must not scroll to the bottom first: the scroll handler would then see "at the bottom",
@@ -262,12 +363,48 @@ export function jumpTo(messageId) {
 	}
 	const el = $("feed").querySelector(`.msg[data-mid="${CSS.escape(messageId)}"]`);
 	if (!el) {
-		if (fromBoard) onFeedShown();
-		return toast("That message is not loaded in the feed.");
+		if (!store.selected || store.pendingJump) {
+			if (fromBoard) onFeedShown();
+			return;
+		}
+		store.pendingJump = { id: messageId, fromBoard };
+		if (!send({ type: "around", agentKey: store.selected, messageId })) {
+			store.pendingJump = null;
+			toast("Not connected — try again in a moment.");
+		}
+		return;
 	}
+	reveal(el, fromBoard);
+}
+
+/** The hub sent a window of history around the jumped-to message. */
+export function onAroundWindow(m) {
+	const pending = store.pendingJump;
+	store.pendingJump = null;
+	store.messages = m.messages;
+	store.hasMore = m.hasMore;
+	store.hasNewer = Boolean(m.hasNewer);
+	store.loadingOlder = false;
+	store.loadingNewer = false;
+	store.newCount = 0;
+	renderFeed("reveal");
+	const el = $("feed").querySelector(`.msg[data-mid="${CSS.escape(m.around)}"]`);
+	if (el) reveal(el, true);
+	else if (pending?.fromBoard) onFeedShown();
+}
+
+/** The jump could not be completed (the hub reported an error). */
+export function onJumpFailed() {
+	if (!store.pendingJump) return;
+	const { fromBoard } = store.pendingJump;
+	store.pendingJump = null;
+	if (fromBoard) onFeedShown();
+}
+
+function reveal(el, instant) {
 	stick = false;
-	// Instant when the feed has just appeared (a smooth scroll is cancelled by the layout change).
-	el.scrollIntoView({ block: "center", behavior: fromBoard ? "auto" : "smooth" });
+	// Instant when the feed has just appeared or was just replaced (a smooth scroll would be cancelled by the layout change).
+	el.scrollIntoView({ block: "center", behavior: instant ? "auto" : "smooth" });
 	lastTop = $("feed").scrollTop;
 	scheduleRead();
 	el.classList.remove("flash");
@@ -298,10 +435,19 @@ export function initFeed() {
 	const feed = $("feed");
 	feed.addEventListener("scroll", () => {
 		if (feed.offsetParent === null) return;
-		stick = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+		stick = !store.hasNewer && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+		if (stick) store.newCount = 0;
 		lastTop = feed.scrollTop;
 		checkOlder();
+		checkNewer();
+		updateLatest();
 		scheduleRead();
+	});
+	$("latest").addEventListener("click", goLatest);
+	document.addEventListener("keydown", (e) => {
+		if (e.key !== "End" || !(e.ctrlKey || e.metaKey) || e.target.closest?.("textarea, input")) return;
+		e.preventDefault();
+		goLatest();
 	});
 	// A shrinking feed (the on-screen keyboard opening) must keep the newest message in view.
 	if (typeof ResizeObserver === "function") {

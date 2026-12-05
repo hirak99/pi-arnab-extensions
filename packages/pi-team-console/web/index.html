@@ -65,7 +65,10 @@
   <div class="tabs" id="tabs"></div>
 
   <main id="chat">
-    <div class="feed" id="feed"></div>
+    <div class="feedwrap">
+      <div class="feed" id="feed"></div>
+      <button class="latest" id="latest" hidden aria-label="Jump to the newest message">↓ Latest</button>
+    </div>
     <div class="composer" id="composer">
       <div class="cmdmenu" id="cmdmenu" hidden></div>
       <div class="qchip" id="qchip" hidden></div>

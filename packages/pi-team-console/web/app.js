@@ -2,7 +2,7 @@
 import { store, on, send, setSocket, selectAgent, selectedAgent, agentLabel, toast, setMarks, mergeMarks, noteAuthors } from "./store.js";
 import { esc, dur } from "./render.js";
 import { initSidebar, renderSidebar } from "./sidebar.js";
-import { initFeed, renderFeed, resetRead } from "./feed.js";
+import { catchUp, initFeed, onAroundWindow, onJumpFailed, onLiveMessage, onNewerPage, renderFeed, resetRead } from "./feed.js";
 import { initBoard, renderBoard, renderTabs } from "./board.js";
 import { initComposer, renderComposer } from "./composer.js";
 import { initViewport } from "./viewport.js";
@@ -146,6 +146,19 @@ function handle(m) {
 		case "history": {
 			if (m.agentKey !== store.selected) break;
 			noteAuthors(m.messages);
+			if (m.newer) {
+				noteAuthors(m.messages);
+				mergeMarks(m.marks ?? []);
+				onNewerPage(m);
+				renderBoard();
+				break;
+			}
+			if (m.around) {
+				setMarks(m.marks ?? []);
+				onAroundWindow(m);
+				renderBoard();
+				break;
+			}
 			store.hasMore = m.hasMore;
 			store.loadingOlder = false;
 			if (m.older) {
@@ -156,8 +169,13 @@ function handle(m) {
 			} else {
 				store.messages = m.messages;
 				store.loaded = true;
+				store.hasNewer = Boolean(m.hasNewer);
+				store.newCount = 0;
+				store.latestSeqSeen = Math.max(store.latestSeqSeen, m.messages[m.messages.length - 1]?.seq ?? 0);
 				setMarks(m.marks ?? []);
 				renderFeed("replace");
+				// Messages that arrived while this page was on its way were not in it.
+				catchUp();
 			}
 			renderBoard();
 			break;
@@ -166,8 +184,7 @@ function handle(m) {
 			if (m.agentKey !== store.selected || !store.loaded) break;
 			if (store.messages.some((x) => x.id === m.message.id)) break;
 			noteAuthors([m.message]);
-			store.messages.push(m.message);
-			renderFeed("append");
+			onLiveMessage(m.message);
 			break;
 		case "toolUpdate": {
 			if (m.agentKey !== store.selected || !store.loaded) break;
@@ -184,6 +201,7 @@ function handle(m) {
 			renderBoard();
 			break;
 		case "error":
+			onJumpFailed();
 			toast(m.message);
 			break;
 	}

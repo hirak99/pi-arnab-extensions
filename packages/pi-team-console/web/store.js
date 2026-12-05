@@ -14,6 +14,14 @@ export const store = {
 	markIndex: new Map(), // messageId -> { flag, highlight, bookmark }
 	hasMore: false,
 	loadingOlder: false,
+	/** The loaded messages stop before the newest (after a jump to an old message); scrolling down loads more. */
+	hasNewer: false,
+	loadingNewer: false,
+	/** Messages that arrived while the newest were not shown (a window, or scrolled up). */
+	newCount: 0,
+	latestSeqSeen: 0,
+	/** A jump to a message that is not loaded: { id, fromBoard } until the hub answers. */
+	pendingJump: null,
 	loaded: false,
 	filters: { team: "All", needs: false, unread: false, q: "" },
 	mutedOpen: false, // the sidebar's Muted section is expanded
@@ -107,6 +115,11 @@ export function selectAgent(key) {
 	store.markIndex = new Map();
 	store.hasMore = false;
 	store.loadingOlder = false;
+	store.hasNewer = false;
+	store.loadingNewer = false;
+	store.newCount = 0;
+	store.latestSeqSeen = 0;
+	store.pendingJump = null;
 	store.loaded = false;
 	store.quote = null;
 	store.shownMsg = null;

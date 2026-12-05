@@ -224,6 +224,16 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   ends, when a run starts or settles, and a second after a subagent ends. The
   project-wide (`tasks.json`) and in-memory scopes are not shown. Without the
   plugin nothing appears.
+- **History**: the chat opens on the newest 200 messages and loads 100 more
+  as you scroll up. "Jump to message" (board cards, quoted replies) on a
+  message that is not loaded fetches a window of history around it (about 60
+  messages either side), not the whole history; scrolling up or down from there
+  keeps loading in that direction. While you are away from the newest message
+  a **↓ Latest** button appears (counting new messages, `↓ 3 new`); it
+  reloads the newest page, or scrolls down when you were only scrolled up.
+  `Ctrl+End` does the same, and sending a message returns you to the newest.
+  New messages are not inserted into a window in the middle (that would leave a
+  hole), and the read cursor does not advance until the newest are shown.
 - **Phones**: scrolling the chat down folds the header, status bar and tabs away
   and leaves a slim line with the agent's name, state and open reviews;
   scrolling up, reaching the top, or tapping the slim line brings them back.

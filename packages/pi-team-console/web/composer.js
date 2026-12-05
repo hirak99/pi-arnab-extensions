@@ -1,7 +1,7 @@
 // Composer: textarea, send/stop, quote-reply chip, slash-command menu.
 import { store, send, on, selectedAgent, toast } from "./store.js";
 import { esc } from "./render.js";
-import { setStick } from "./feed.js";
+import { goLatest, setStick } from "./feed.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -84,7 +84,8 @@ function submit() {
 	input.value = "";
 	drafts.delete(agent.key);
 	store.quote = null;
-	setStick(true);
+	if (store.hasNewer) goLatest();
+	else setStick(true);
 	renderMenu();
 	renderQuote();
 }
