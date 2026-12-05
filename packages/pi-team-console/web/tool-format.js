@@ -22,6 +22,14 @@ export function stateText(tool) {
 	}
 }
 
+/**
+ * Which chip is open after a click: the clicked one, or none if it was already open. Only one is open at a
+ * time, so the panel under a row of chips is always the one for the chip that is outlined.
+ */
+export function toggleOpenTool(current, clickedId) {
+	return current === clickedId ? null : clickedId;
+}
+
 /** CSS classes a chip gets for its state. */
 export function chipClasses(tool, open) {
 	if (!tool) return "tool";

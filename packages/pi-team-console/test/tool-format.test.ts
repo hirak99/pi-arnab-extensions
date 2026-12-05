@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 // @ts-expect-error The browser modules are plain JavaScript without type declarations.
-import { chipClasses, fmtDuration, stateText } from "../web/tool-format.js";
+import { chipClasses, fmtDuration, stateText, toggleOpenTool } from "../web/tool-format.js";
 
 test("durations read naturally", () => {
 	assert.equal(fmtDuration(0), "0 ms");
@@ -27,4 +27,11 @@ test("only chips that carry details are clickable, and the state picks the class
 	assert.equal(chipClasses({ state: "ok" }, false), "tool clickable");
 	assert.equal(chipClasses({ state: "running" }, false), "tool clickable running");
 	assert.equal(chipClasses({ state: "error" }, true), "tool clickable err open");
+});
+
+test("only one chip is open at a time: clicking another switches, clicking the open one closes it", () => {
+	assert.equal(toggleOpenTool(null, "a"), "a");
+	assert.equal(toggleOpenTool("a", "b"), "b", "the first closes when the second opens");
+	assert.equal(toggleOpenTool("b", "b"), null);
+	assert.equal(toggleOpenTool("b", "a"), "a", "and back");
 });

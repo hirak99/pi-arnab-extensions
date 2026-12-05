@@ -1,6 +1,6 @@
 // Chat feed: message rendering, marks, folding, scrolling, older-history paging, read cursor.
 import { store, send, emit, nameOf, agentLabel, selectedAgent, toast } from "./store.js";
-import { chipClasses, stateText } from "./tool-format.js";
+import { chipClasses, stateText, toggleOpenTool } from "./tool-format.js";
 import { esc, renderInline, renderMarkdown, stripTagLine, parseTags, fmtTime, dur } from "./render.js";
 
 const $ = (id) => document.getElementById(id);
@@ -138,7 +138,7 @@ function feedHtml() {
 			let details = "";
 			for (; i < list.length && list[i].role === "tool"; i++) {
 				const c = list[i];
-				const open = Boolean(c.tool) && store.openTools.has(c.id);
+				const open = Boolean(c.tool) && store.openTool === c.id;
 				const attrs = c.tool ? ` data-tid="${esc(c.id)}" role="button" tabindex="0" aria-expanded="${open}"` : "";
 				chips += `<span class="${chipClasses(c.tool, open)}"${attrs} title="${esc(c.text)}">${esc(c.text)}${c.tool?.state === "error" ? " ✗" : ""}</span>`;
 				if (open) details += toolDetailHtml(c);
@@ -153,8 +153,7 @@ function feedHtml() {
 }
 
 function toggleTool(id) {
-	if (store.openTools.has(id)) store.openTools.delete(id);
-	else store.openTools.add(id);
+	store.openTool = toggleOpenTool(store.openTool, id);
 	renderFeed("keep");
 }
 
@@ -162,7 +161,7 @@ function toggleTool(id) {
 function toolDetailHtml(m) {
 	const t = m.tool;
 	return (
-		`<div class="tdetail"><div class="thead">${esc(t.name)} · started ${esc(fmtTime(m.ts))} · ${esc(stateText(t))}</div>` +
+		`<div class="tdetail"><div class="thead"><b>${esc(m.text)}</b><br>${esc(t.name)} · started ${esc(fmtTime(m.ts))} · ${esc(stateText(t))}</div>` +
 		(t.detail ? `<pre>${esc(t.detail)}</pre>` : `<div class="tnone">No arguments were recorded for this call.</div>`) +
 		"</div>"
 	);
