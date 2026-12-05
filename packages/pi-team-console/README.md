@@ -88,7 +88,7 @@ times the budget.
   to a non-loopback address with `secure: false`.
 - Reload without restarting: send the hub `SIGHUP` (`systemctl --user reload
   pi-team-console`). Users (added, removed, new password), `history`, `server.name`,
-  `serverStats`, `push` and `toolDetails` take effect;
+  `serverStats`, `push`, `toolDetails` and `messageDetails` take effect;
   a removed user or one with a new password is signed out everywhere. Changes
   to `server.host`, `port` or `secure` need a restart and are reported. A config that fails to parse is
   rejected and the previous one stays in force.
@@ -105,6 +105,15 @@ API keys, `Authorization` headers, credentials in URLs) are replaced by `***`.
 That scrubbing is best effort, not a guarantee. To stop commands being shown
 at all, set `"toolDetails": false`; chips then still show their state. Chips
 recorded before this existed stay plain.
+
+### Notification text
+
+Team messages and job or watch notifications appear in the chat as one-line
+notes (`🔔 team-message · Dev Agent 1`). Clicking a note opens its full text
+underneath (one open at a time, like tool chips). The text is cut to 4 KB and
+common secret shapes are replaced by `***`, as for tool commands (best effort).
+Set `"messageDetails": false` to keep notes as one line only. Notes recorded
+before this existed, and notes with no text, stay plain.
 
 ### Server stats (optional)
 

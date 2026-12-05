@@ -148,10 +148,21 @@ function feedHtml() {
 			i--;
 			html += `<div class="tools">${chips}</div>${details}`;
 		} else if (m.role === "user") html += userHtml(m, marks);
-		else if (m.role === "note") html += `<div class="note"><div class="md">${md(m.id, m.text, false)}</div></div>`;
+		else if (m.role === "note") html += noteHtml(m);
 		else html += botHtml(m, marks, newestId);
 	}
 	return html + tail;
+}
+
+/** A notification note; one that carries its text is clickable and opens it underneath (one open at a time, like tool chips). */
+function noteHtml(m) {
+	if (!m.body) return `<div class="note"><div class="md">${md(m.id, m.text, false)}</div></div>`;
+	const open = store.openTool === m.id;
+	return (
+		`<div class="note clickable${open ? " open" : ""}" data-tid="${esc(m.id)}" role="button" tabindex="0" aria-expanded="${open}" title="Click to read">` +
+		`<div class="md">${md(m.id, m.text, false)}</div></div>` +
+		(open ? `<div class="tdetail"><div class="thead">${esc(fmtTime(m.ts))}</div><pre>${esc(m.body)}</pre></div>` : "")
+	);
 }
 
 function toggleTool(id) {
