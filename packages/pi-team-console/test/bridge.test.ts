@@ -522,6 +522,26 @@ test("after a start or reload the counts are retried until the jobs and watch ex
 	}
 });
 
+test("a custom message (a team message, a job notification) reaches the chat as a note carrying its text", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		const noteWith = (m: HubToBrowser): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "note" && m.message.text.startsWith("🔔");
+		await fake.fire("message_end", { message: { role: "custom", customType: "team-message", details: { senderName: "Dev Agent 1" }, content: "Run finished, results attached.", display: true } }, ctx);
+		const note = await browser.waitFor(noteWith);
+		assert.equal(note.message.text, "🔔 team-message · Dev Agent 1");
+		assert.equal(note.message.body, "Run finished, results attached.");
+
+		await fake.fire("message_end", { message: { role: "custom", customType: "job", details: { name: "train" }, content: [{ type: "text", text: "exit 0" }], display: true } }, ctx);
+		const parts = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => noteWith(m) && m.message.text.includes("train"));
+		assert.equal(parts.message.body, "exit 0");
+
+		// A hidden custom message is not shown at all.
+		await fake.fire("message_end", { message: { role: "custom", customType: "team-message", details: {}, content: "hidden text", display: false } }, ctx);
+		await fake.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "after hidden" }] } }, ctx);
+		const seen = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && (m.message.text === "after hidden" || m.message.body === "hidden text"));
+		assert.equal(seen.message.text, "after hidden");
+	});
+});
+
 test("job and watch counts come from the status APIs without polling", async () => {
 	await withExtension(async ({ browser, fake, ctx }) => {
 		// Answer the bridge's status requests the way pi-background-jobs and pi-watch do.

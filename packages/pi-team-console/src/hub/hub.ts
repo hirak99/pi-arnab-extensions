@@ -12,7 +12,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
 import type { ConsoleConfig, ConsolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
-import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, STATUS_ITEMS_MAX, TASK_ITEMS_MAX, TOOL_DETAIL_MAX, excerpt } from "../protocol.ts";
+import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, STATUS_ITEMS_MAX, TASK_ITEMS_MAX, NOTE_BODY_MAX, TOOL_DETAIL_MAX, excerpt } from "../protocol.ts";
 import type {
 	AgentState,
 	StatusItem,
@@ -915,7 +915,10 @@ export class Hub {
 				if (message.role !== "user" && message.role !== "assistant" && message.role !== "note") return undefined;
 				const text = message.text.slice(0, 200_000);
 				const author = message.role === "user" ? this.sanitizeAuthor(message.author) : undefined;
-				await this.appendAndBroadcast(key, { role: message.role, text, ...(author ? { author } : {}) });
+				// A notification's full text, shortened and scrubbed; off entirely when messageDetails is false.
+				const body =
+					message.role === "note" && this.options.config.messageDetails && typeof message.body === "string" ? scrubSecrets(message.body.slice(0, NOTE_BODY_MAX)).trim() : "";
+				await this.appendAndBroadcast(key, { role: message.role, text, ...(author ? { author } : {}), ...(body ? { body } : {}) });
 				return undefined;
 			}
 			case "tool": {

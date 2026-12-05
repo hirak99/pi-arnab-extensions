@@ -18,7 +18,7 @@ import type { AgentStatus, PromptFromWeb, StatusItem, TaskItem } from "../protoc
 import { BridgeClient } from "./client.ts";
 import { renderCallText, renderResultText } from "./render.ts";
 import type { Style, WebTool } from "./render.ts";
-import { classifyForeignUserText, customNoteText, formatWebPrompt, toolDetail, toolLabel } from "./format.ts";
+import { classifyForeignUserText, customNoteText, formatWebPrompt, noteBody, toolDetail, toolLabel } from "./format.ts";
 
 const JOB_REQUEST_CHANNEL = "pi-background-jobs:request:v1";
 const JOB_RESPONSE_CHANNEL = "pi-background-jobs:response:v1";
@@ -710,7 +710,8 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 
 		if (message.role === "custom") {
 			if (message.display === false) return;
-			client.send({ type: "message", role: "note", text: customNoteText(message.customType, message.details) });
+			const body = noteBody(message.content);
+			client.send({ type: "message", role: "note", text: customNoteText(message.customType, message.details), ...(body ? { body } : {}) });
 			void refreshCounts();
 			return;
 		}

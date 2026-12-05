@@ -65,6 +65,9 @@ export interface ToolInfo {
 /** Longest tool detail the hub keeps. */
 export const TOOL_DETAIL_MAX = 1024;
 
+/** Longest body kept for a notification note (team message, job or watch notification). */
+export const NOTE_BODY_MAX = 4096;
+
 export interface ChatMessage {
 	id: string;
 	/** Per-agent monotonic sequence number; the ordering and unread cursor. */
@@ -80,6 +83,8 @@ export interface ChatMessage {
 	replyTo?: { messageId: string; title: string };
 	/** Present on `tool` messages from a bridge that reports tool calls. */
 	tool?: ToolInfo;
+	/** Present on a `note` made from a notification: the full text, shown when the note is clicked. */
+	body?: string;
 }
 
 // ─── Marks (flags, highlights, bookmarks) ────────────────────────────────────
@@ -292,7 +297,7 @@ export type BridgeToHub =
 			status?: AgentStatus;
 	  }
 	| { type: "status"; status: AgentStatus }
-	| { type: "message"; role: "user" | "assistant" | "note"; text: string; author?: MessageAuthor }
+	| { type: "message"; role: "user" | "assistant" | "note"; text: string; author?: MessageAuthor; body?: string }
 	| { type: "tool"; label: string; toolCallId?: string; toolName?: string; detail?: string }
 	| { type: "toolEnd"; toolCallId: string; isError?: boolean; durationMs?: number }
 	/** web_request_review / web_highlight: post a card and mark it. Answered by `flagResult`. */

@@ -86,6 +86,22 @@ export function classifyForeignUserText(text: string): { author: MessageAuthor; 
 	return { author: { id: "terminal", name: "Terminal", origin: "terminal" }, text };
 }
 
+/** The longest body sent with a notification; the hub keeps NOTE_BODY_MAX. */
+const NOTE_BODY_SEND = 4000;
+
+/** The text of a notification (a custom message's content is a string or a list of parts), cut to a size the hub keeps. */
+export function noteBody(content: unknown): string | undefined {
+	const text =
+		typeof content === "string"
+			? content
+			: Array.isArray(content)
+				? content.filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text as string).join("")
+				: "";
+	const trimmed = text.trim();
+	if (!trimmed) return undefined;
+	return trimmed.length > NOTE_BODY_SEND ? `${trimmed.slice(0, NOTE_BODY_SEND)}\n… (${trimmed.length - NOTE_BODY_SEND} more characters)` : trimmed;
+}
+
 export function customNoteText(customType: unknown, details: unknown): string {
 	const type = typeof customType === "string" && customType.trim() ? customType.trim().slice(0, 60) : "notification";
 	const record = details !== null && typeof details === "object" && !Array.isArray(details) ? (details as Record<string, unknown>) : {};

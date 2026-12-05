@@ -49,6 +49,8 @@ export interface ConsoleConfig {
 	push: { subject: string; /** Pushes arrive without sound or vibration. */ silent: boolean };
 	/** Show the exact command or arguments of a tool call when its chip is clicked. Outputs are never sent. */
 	toolDetails: boolean;
+	/** Show the text of team messages and job/watch notifications when their note is clicked. */
+	messageDetails: boolean;
 }
 
 export const DEFAULT_CONFIG: ConsoleConfig = {
@@ -58,6 +60,7 @@ export const DEFAULT_CONFIG: ConsoleConfig = {
 	serverStats: { sources: [] },
 	push: { subject: "mailto:pi-team-console@example.invalid", silent: true },
 	toolDetails: true,
+	messageDetails: true,
 };
 
 /**
@@ -151,7 +154,13 @@ export function parseConfig(raw: unknown): ConsoleConfig {
 	if (typeof max !== "number" || !Number.isInteger(max) || max < 50 || max > 100_000) {
 		throw new ConfigError("history.maxMessagesPerAgent must be an integer from 50 to 100000");
 	}
-	return { server: { name: name.trim(), host: host.trim(), port, secure }, users, history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push), toolDetails: parseToolDetails(raw.toolDetails) };
+	return { server: { name: name.trim(), host: host.trim(), port, secure }, users, history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push), toolDetails: parseToolDetails(raw.toolDetails), messageDetails: parseSwitch("messageDetails", raw.messageDetails, DEFAULT_CONFIG.messageDetails) };
+}
+
+function parseSwitch(name: string, raw: unknown, fallback: boolean): boolean {
+	if (raw === undefined) return fallback;
+	if (typeof raw !== "boolean") throw new ConfigError(`${name} must be true or false`);
+	return raw;
 }
 
 function parseToolDetails(raw: unknown): boolean {
