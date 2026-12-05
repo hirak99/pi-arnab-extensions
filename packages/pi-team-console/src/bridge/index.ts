@@ -29,6 +29,12 @@ const WATCH_RESPONSE_CHANNEL = "pi-watch:response:v1";
 const WATCH_REQUEST_SCHEMA = "pi-watch.extension-request.v1";
 const WATCH_RESPONSE_SCHEMA = "pi-watch.extension-response.v1";
 const STATUS_TIMEOUT_MS = 500;
+/**
+ * After a start or /reload the jobs and watch extensions may not have set up their session yet (they answer with an
+ * error until they have), so the first count is retried at these delays until both have answered twice.
+ * Exported so tests can shorten them.
+ */
+export const STARTUP_COUNT_RETRY_MS: number[] = [500, 1500, 4000, 10_000, 20_000];
 const TOKEN_PUSH_MS = 2000;
 const TASK_REREAD_MS = 1000;
 const RELOAD_ACK_KEY = Symbol.for("pi-team-console.reload-ack");
@@ -81,6 +87,8 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	let tokenPushTimer: NodeJS.Timeout | undefined;
 	/** Re-read the task file shortly after a subagent ends: the task plugin updates it on the same event. */
 	let taskRefreshTimer: NodeJS.Timeout | undefined;
+	/** Retries of the first job/watch count after a start or reload (see settleCounts). */
+	let settleTimer: NodeJS.Timeout | undefined;
 	let tasks = 0;
 	let tasksDone = 0;
 	let taskItems: TaskItem[] = [];
@@ -192,15 +200,16 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		return true;
 	}
 
-	async function refreshCounts(): Promise<void> {
-		if (!enabled) return;
+	/** True when both status APIs answered. */
+	async function refreshCounts(): Promise<boolean> {
+		if (!enabled) return false;
 		const myEpoch = epoch;
 		const tasksChanged = refreshTasks();
 		const [jobList, watchList] = await Promise.all([
 			queryStatus(JOB_REQUEST_CHANNEL, JOB_REQUEST_SCHEMA),
 			queryStatus(WATCH_REQUEST_CHANNEL, WATCH_REQUEST_SCHEMA),
 		]);
-		if (myEpoch !== epoch || !enabled) return;
+		if (myEpoch !== epoch || !enabled) return false;
 		let changed = tasksChanged;
 		if (jobList) {
 			const running = jobList.filter((task) => task.status === "running");
@@ -224,6 +233,24 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 			}
 		}
 		if (changed) pushStatus();
+		return Boolean(jobList && watchList);
+	}
+
+	/** Keeps asking after a start or reload until both APIs have answered twice (see STARTUP_COUNT_RETRY_MS). */
+	function settleCounts(): void {
+		const myEpoch = epoch;
+		let answered = 0;
+		const attempt = (index: number): void => {
+			const delay = STARTUP_COUNT_RETRY_MS[index];
+			if (delay === undefined) return;
+			settleTimer = setTimeout(async () => {
+				if (myEpoch !== epoch || !enabled) return;
+				answered = (await refreshCounts()) ? answered + 1 : 0;
+				if (answered < 2) attempt(index + 1);
+			}, delay);
+			settleTimer.unref();
+		};
+		attempt(0);
 	}
 
 	// Pi unsubscribes every pi.events.on handler of a runtime on /reload, so
@@ -298,6 +325,8 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		tokenPushTimer = undefined;
 		if (taskRefreshTimer) clearTimeout(taskRefreshTimer);
 		taskRefreshTimer = undefined;
+		if (settleTimer) clearTimeout(settleTimer);
+		settleTimer = undefined;
 		for (const unsubscribe of responseUnsubscribers.splice(0)) {
 			try {
 				unsubscribe();
@@ -343,6 +372,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		});
 		client.start();
 		void refreshCounts();
+		settleCounts();
 	}
 
 	function stopBridge(ctx?: AnyCtx): void {

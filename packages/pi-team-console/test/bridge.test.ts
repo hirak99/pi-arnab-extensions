@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import piTeamConsole from "../src/bridge/index.ts";
+import piTeamConsole, { STARTUP_COUNT_RETRY_MS } from "../src/bridge/index.ts";
 import { BridgeClient } from "../src/bridge/client.ts";
 import { classifyForeignUserText, customNoteText, formatWebPrompt, toolLabel } from "../src/bridge/format.ts";
 import type { AgentStatus, HubToBrowser } from "../src/protocol.ts";
@@ -492,6 +492,34 @@ test("the tools fail fast and clearly once the bridge is stopped", async () => {
 		assert.equal(result.details.ok, false);
 		assert.match(result.content[0].text, /not connected/);
 	});
+});
+
+test("after a start or reload the counts are retried until the jobs and watch extensions are ready, with no turn needed", async () => {
+	// Right after /reload those extensions answer with an error until they have their session. Only the delays are
+	// shortened here; the test waits for the outcome, not for time.
+	const saved = STARTUP_COUNT_RETRY_MS.splice(0, STARTUP_COUNT_RETRY_MS.length, ...Array(12).fill(20));
+	try {
+		await withExtension(async ({ browser, fake }) => {
+			let ready = false;
+			const answer = (request: string, response: string, schema: string, key: string, items: unknown[]) =>
+				fake.events.on(request, (event) => {
+					fake.events.emit(response, {
+						schema_version: schema,
+						request_id: event.request_id,
+						operation: "status",
+						...(ready ? { ok: true, result: { [key]: items } } : { ok: false, error: "session is not initialized" }),
+					});
+				});
+			answer("pi-background-jobs:request:v1", "pi-background-jobs:response:v1", "pi-background-jobs.extension-response.v1", "tasks", [{ id: "a", name: "train", status: "running" }]);
+			answer("pi-watch:request:v1", "pi-watch:response:v1", "pi-watch.extension-response.v1", "watches", [{ id: "w", name: "w", status: "running" }]);
+			await new Promise((done) => setTimeout(done, 100)); // some attempts fail first
+			ready = true;
+			const status = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.jobs === 1 && agentOf(m)?.watches === 1, "counts after retry");
+			assert.deepEqual(agentOf(status)?.jobItems, [{ name: "train" }]);
+		});
+	} finally {
+		STARTUP_COUNT_RETRY_MS.splice(0, STARTUP_COUNT_RETRY_MS.length, ...saved);
+	}
 });
 
 test("job and watch counts come from the status APIs without polling", async () => {
