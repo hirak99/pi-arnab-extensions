@@ -18,7 +18,7 @@ import type { AgentStatus, PromptFromWeb, StatusItem, TaskItem } from "../protoc
 import { BridgeClient } from "./client.ts";
 import { renderCallText, renderResultText } from "./render.ts";
 import type { Style, WebTool } from "./render.ts";
-import { classifyForeignUserText, customNoteText, formatWebPrompt, toolLabel } from "./format.ts";
+import { classifyForeignUserText, customNoteText, formatWebPrompt, toolDetail, toolLabel } from "./format.ts";
 
 const JOB_REQUEST_CHANNEL = "pi-background-jobs:request:v1";
 const JOB_RESPONSE_CHANNEL = "pi-background-jobs:response:v1";
@@ -640,7 +640,14 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	pi.on("tool_execution_start", async (event: AnyCtx) => {
 		if (!client) return;
 		activity = String(event.toolName ?? "").slice(0, 60) || null;
-		client.send({ type: "tool", label: toolLabel(event.toolName, event.args) });
+		const detail = toolDetail(String(event.toolName ?? ""), event.args);
+		client.send({
+			type: "tool",
+			label: toolLabel(event.toolName, event.args),
+			...(typeof event.toolCallId === "string" ? { toolCallId: event.toolCallId } : {}),
+			toolName: String(event.toolName ?? "").slice(0, 60),
+			...(detail ? { detail } : {}),
+		});
 		pushStatus();
 	});
 
@@ -648,6 +655,14 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		if (!client) return;
 		activity = null;
 		pushStatus();
+		if (typeof event.toolCallId === "string") {
+			client.send({
+				type: "toolEnd",
+				toolCallId: event.toolCallId,
+				isError: event.isError === true,
+				...(typeof event.durationMs === "number" ? { durationMs: event.durationMs } : {}),
+			});
+		}
 		if (/^(job_|watch_|Task)/.test(String(event.toolName))) void refreshCounts();
 	});
 

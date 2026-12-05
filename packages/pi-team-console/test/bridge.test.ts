@@ -305,10 +305,14 @@ test("web prompts reach the agent attributed, are not echoed back, and the reply
 		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.state === "busy");
 		// Pi reports the injected prompt as a user message; it must not appear twice.
 		await fake.fire("message_end", { message: { role: "user", content: [{ type: "text", text: "[Arnab (id: arnab)]: run the tests" }] } }, ctx);
-		await fake.fire("tool_execution_start", { toolName: "read", args: { path: "/a.ts" } }, ctx);
+		await fake.fire("tool_execution_start", { toolCallId: "call-1", toolName: "read", args: { path: "/a.ts" } }, ctx);
+		await fake.fire("tool_execution_end", { toolCallId: "call-1", toolName: "read", isError: false, durationMs: 42 }, ctx);
 		await fake.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "All green." }] } }, ctx);
 		const tool = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "tool");
 		assert.equal(tool.message.text, "📄 reading /a.ts");
+		assert.deepEqual(tool.message.tool, { callId: "call-1", name: "read", state: "running", detail: 'path: "/a.ts"' });
+		const finished = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "toolUpdate" }> => m.type === "toolUpdate");
+		assert.deepEqual([finished.tool.state, finished.tool.durationMs], ["ok", 42]);
 		const reply = await browser.waitFor(messageWith("All green."));
 		assert.equal(reply.message.role, "assistant");
 

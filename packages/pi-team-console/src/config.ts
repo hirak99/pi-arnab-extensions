@@ -47,6 +47,8 @@ export interface ConsoleConfig {
 	 * the push services: a `mailto:` or `https:` URL. It is sent to them with every push, so use a role address.
 	 */
 	push: { subject: string; /** Pushes arrive without sound or vibration. */ silent: boolean };
+	/** Show the exact command or arguments of a tool call when its chip is clicked. Outputs are never sent. */
+	toolDetails: boolean;
 }
 
 export const DEFAULT_CONFIG: ConsoleConfig = {
@@ -55,6 +57,7 @@ export const DEFAULT_CONFIG: ConsoleConfig = {
 	history: { maxMessagesPerAgent: 2000 },
 	serverStats: { sources: [] },
 	push: { subject: "mailto:pi-team-console@example.invalid", silent: true },
+	toolDetails: true,
 };
 
 /**
@@ -148,7 +151,13 @@ export function parseConfig(raw: unknown): ConsoleConfig {
 	if (typeof max !== "number" || !Number.isInteger(max) || max < 50 || max > 100_000) {
 		throw new ConfigError("history.maxMessagesPerAgent must be an integer from 50 to 100000");
 	}
-	return { server: { name: name.trim(), host: host.trim(), port, secure }, users, history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push) };
+	return { server: { name: name.trim(), host: host.trim(), port, secure }, users, history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push), toolDetails: parseToolDetails(raw.toolDetails) };
+}
+
+function parseToolDetails(raw: unknown): boolean {
+	if (raw === undefined) return DEFAULT_CONFIG.toolDetails;
+	if (typeof raw !== "boolean") throw new ConfigError("toolDetails must be true or false");
+	return raw;
 }
 
 function parsePush(raw: unknown): ConsoleConfig["push"] {

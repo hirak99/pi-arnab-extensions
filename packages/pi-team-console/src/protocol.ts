@@ -49,6 +49,22 @@ export interface ImageRef {
 	bytes: number;
 }
 
+/** What the console knows about one tool call, shown when its chip is clicked. Never the output. */
+export type ToolState = "running" | "ok" | "error" | "ended";
+
+export interface ToolInfo {
+	callId: string;
+	name: string;
+	/** The exact command or arguments, shortened and scrubbed (see hub/scrub.ts). */
+	detail?: string;
+	/** `ended`: the agent stopped (or disconnected) before reporting how the call finished. */
+	state: ToolState;
+	durationMs?: number;
+}
+
+/** Longest tool detail the hub keeps. */
+export const TOOL_DETAIL_MAX = 1024;
+
 export interface ChatMessage {
 	id: string;
 	/** Per-agent monotonic sequence number; the ordering and unread cursor. */
@@ -62,6 +78,8 @@ export interface ChatMessage {
 	image?: ImageRef;
 	/** Set on a user message that replies to a flagged or highlighted message. */
 	replyTo?: { messageId: string; title: string };
+	/** Present on `tool` messages from a bridge that reports tool calls. */
+	tool?: ToolInfo;
 }
 
 // ─── Marks (flags, highlights, bookmarks) ────────────────────────────────────
@@ -275,7 +293,8 @@ export type BridgeToHub =
 	  }
 	| { type: "status"; status: AgentStatus }
 	| { type: "message"; role: "user" | "assistant" | "note"; text: string; author?: MessageAuthor }
-	| { type: "tool"; label: string }
+	| { type: "tool"; label: string; toolCallId?: string; toolName?: string; detail?: string }
+	| { type: "toolEnd"; toolCallId: string; isError?: boolean; durationMs?: number }
 	/** web_request_review / web_highlight: post a card and mark it. Answered by `flagResult`. */
 	| { type: "flag"; requestId: string; kind: "flag" | "highlight"; title: string; details?: string; to?: string[] }
 	/** web_list_users. Answered by `usersResult`. */
@@ -320,6 +339,7 @@ export type HubToBrowser =
 	| { type: "hello"; user: UserInfo; protocol: number; /** Display names of every user, keyed by id, to label marks set by others. */ users?: Record<string, string> }
 	| { type: "agents"; agents: AgentSummary[]; teams: string[] }
 	| { type: "stats"; sources: StatSource[] }
+	| { type: "toolUpdate"; agentKey: string; messageId: string; tool: ToolInfo }
 	| {
 			type: "history";
 			agentKey: string;

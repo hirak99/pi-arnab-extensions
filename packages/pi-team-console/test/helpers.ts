@@ -32,7 +32,7 @@ export interface Fixture {
 export async function fixture(
 	existingDir?: string,
 	existingRegistry?: { agents: RegistryAgent[] },
-	extra: Partial<HubOptions> & { serverStats?: ConsoleConfig["serverStats"]; push?: ConsoleConfig["push"]; serverName?: string } = {},
+	extra: Partial<HubOptions> & { serverStats?: ConsoleConfig["serverStats"]; push?: ConsoleConfig["push"]; serverName?: string; toolDetails?: boolean } = {},
 ): Promise<Fixture> {
 	const dir = existingDir ?? (await mkdtemp(join(tmpdir(), "pwu-")));
 	const paths = consolePaths(dir);
@@ -51,10 +51,12 @@ export async function fixture(
 		history: { maxMessagesPerAgent: 50 },
 		serverStats: extra.serverStats ?? DEFAULT_CONFIG.serverStats,
 		push: extra.push ?? DEFAULT_CONFIG.push,
+		toolDetails: extra.toolDetails ?? DEFAULT_CONFIG.toolDetails,
 	};
 	delete extra.serverStats;
 	delete extra.push;
 	delete extra.serverName;
+	delete extra.toolDetails;
 	const registry = existingRegistry ?? {
 		agents: [
 			{ sessionId: KEY, registryId: "r1", name: "ML Engineer 1", teams: ["ml"], cwd: "/work/ml", status: "active" as const },

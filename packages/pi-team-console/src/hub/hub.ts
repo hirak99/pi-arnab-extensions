@@ -12,7 +12,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
 import type { ConsoleConfig, ConsolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
-import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, STATUS_ITEMS_MAX, TASK_ITEMS_MAX, excerpt } from "../protocol.ts";
+import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, STATUS_ITEMS_MAX, TASK_ITEMS_MAX, TOOL_DETAIL_MAX, excerpt } from "../protocol.ts";
 import type {
 	AgentState,
 	StatusItem,
@@ -25,11 +25,13 @@ import type {
 	HubToBridge,
 	HubToBrowser,
 	MessageAuthor,
+	ToolInfo,
 	UserInfo,
 } from "../protocol.ts";
 import { StatsRunner } from "./stats.ts";
 import type { RunSource } from "./stats.ts";
 import { renderIndex, renderManifest } from "./branding.ts";
+import { scrubSecrets } from "./scrub.ts";
 import { PushInputError, PushService } from "./push.ts";
 import type { PushCategory } from "./push.ts";
 import type { PushSender } from "./push.ts";
@@ -770,6 +772,21 @@ export class Hub {
 		this.scheduleAgents();
 	}
 
+	/** Records how a tool call finished and tells the browsers looking at the agent. */
+	private async updateTool(key: string, callId: string, change: Partial<ToolInfo>, onlyIf?: (tool: ToolInfo) => boolean): Promise<void> {
+		const updated = await this.store.patchTool(key, callId, change, onlyIf);
+		if (updated?.tool) this.broadcastToViewers(key, () => ({ type: "toolUpdate", agentKey: key, messageId: updated.id, tool: updated.tool as ToolInfo }));
+	}
+
+	/** Calls that were running when the agent stopped or disconnected end without a result. */
+	private async endRunningTools(key: string): Promise<void> {
+		try {
+			for (const callId of await this.store.runningTools(key)) await this.updateTool(key, callId, { state: "ended" }, (tool) => tool.state === "running");
+		} catch (error) {
+			console.error("[pi-team-console] could not close running tool chips:", error);
+		}
+	}
+
 	private async appendAndBroadcast(key: string, input: Parameters<HubStore["appendMessage"]>[1]): Promise<ChatMessage> {
 		const message = await this.store.appendMessage(key, input);
 		this.broadcastToViewers(key, () => ({ type: "message", agentKey: key, message }));
@@ -828,6 +845,7 @@ export class Hub {
 			const agent = this.live.get(key);
 			if (agent && agent.ws === ws) {
 				this.live.delete(key);
+				void this.endRunningTools(key);
 				this.scheduleAgents();
 			}
 		});
@@ -881,7 +899,11 @@ export class Hub {
 				const wasBusy = Boolean(agent.status.busy);
 				agent.status = { ...agent.status, ...cleanStatus(message.status as AgentStatus) };
 				const busy = Boolean(agent.status.busy);
-				if (wasBusy && !busy) agent.idleSince = new Date().toISOString();
+				if (wasBusy && !busy) {
+					agent.idleSince = new Date().toISOString();
+					// Anything still marked running will never report back.
+					void this.endRunningTools(key);
+				}
 				else if (!wasBusy && busy) delete agent.idleSince;
 				if (!busy) agent.status.activity = null;
 				this.scheduleAgents();
@@ -899,7 +921,22 @@ export class Hub {
 			case "tool": {
 				if (!(await this.recordable(key))) return undefined;
 				if (typeof message.label !== "string" || !message.label.trim()) return undefined;
-				await this.appendAndBroadcast(key, { role: "tool", text: message.label.slice(0, 300) });
+				const callId = typeof message.toolCallId === "string" && message.toolCallId.length > 0 && message.toolCallId.length <= 120 ? message.toolCallId : undefined;
+				let tool: ToolInfo | undefined;
+				if (callId) {
+					const name = typeof message.toolName === "string" ? message.toolName.replace(/\s+/g, " ").trim().slice(0, 60) : "";
+					// The exact command, shortened and scrubbed; off entirely when toolDetails is false.
+					const raw = this.options.config.toolDetails && typeof message.detail === "string" ? message.detail.slice(0, TOOL_DETAIL_MAX) : "";
+					const detail = scrubSecrets(raw);
+					tool = { callId, name: name || "tool", state: "running", ...(detail ? { detail } : {}) };
+				}
+				await this.appendAndBroadcast(key, { role: "tool", text: message.label.slice(0, 300), ...(tool ? { tool } : {}) });
+				return undefined;
+			}
+			case "toolEnd": {
+				if (typeof message.toolCallId !== "string") return undefined;
+				const duration = typeof message.durationMs === "number" && Number.isFinite(message.durationMs) && message.durationMs >= 0 ? Math.round(Math.min(message.durationMs, 86_400_000)) : undefined;
+				await this.updateTool(key, message.toolCallId, { state: message.isError === true ? "error" : "ok", ...(duration !== undefined ? { durationMs: duration } : {}) });
 				return undefined;
 			}
 			case "listUsers": {

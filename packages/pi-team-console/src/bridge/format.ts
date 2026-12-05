@@ -1,4 +1,4 @@
-import { excerpt } from "../protocol.ts";
+import { TOOL_DETAIL_MAX, excerpt } from "../protocol.ts";
 import type { MessageAuthor, PromptFromWeb } from "../protocol.ts";
 
 /** Compact tool chip text for the feed. Only paths are shown; commands and output never are. */
@@ -23,6 +23,42 @@ export function toolLabel(toolName: string, args: unknown): string {
 		default:
 			return `⚙️ ${toolName}`;
 	}
+}
+
+/** Arguments that carry whole bodies of text (file contents, message text): only their size is shown. */
+const BODY_KEYS = new Set(["content", "newText", "oldText", "edits", "text", "body", "message", "prompt", "input", "data", "script", "code"]);
+const SHORT_STRING = 200;
+
+const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, Math.max(0, max - 1))}…` : text);
+
+function describeArg(key: string, value: unknown): string | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value === "string") {
+		if (BODY_KEYS.has(key) || value.length > SHORT_STRING) return `${key}: (${value.length} chars)`;
+		return `${key}: ${JSON.stringify(value)}`;
+	}
+	if (typeof value === "number" || typeof value === "boolean" || value === null) return `${key}: ${String(value)}`;
+	if (Array.isArray(value)) return `${key}: (${value.length} item${value.length === 1 ? "" : "s"})`;
+	return `${key}: {…}`;
+}
+
+/**
+ * What the chip shows when clicked: the exact command for `bash`, otherwise the arguments one per line.
+ * Long or body-like values (file contents, message text) are reduced to their size, so a write or a team
+ * message never leaves the machine through here. The hub shortens and scrubs the result again.
+ */
+export function toolDetail(toolName: string, args: unknown): string | undefined {
+	if (args === null || typeof args !== "object" || Array.isArray(args)) return undefined;
+	const record = args as Record<string, unknown>;
+	const lines: string[] = [];
+	if (toolName === "bash" && typeof record.command === "string") lines.push(record.command);
+	for (const [key, value] of Object.entries(record).slice(0, 16)) {
+		if (toolName === "bash" && key === "command") continue;
+		const line = describeArg(key, value);
+		if (line) lines.push(clip(line, 300));
+	}
+	const text = lines.join("\n").trim();
+	return text ? clip(text, TOOL_DETAIL_MAX) : undefined;
 }
 
 /**

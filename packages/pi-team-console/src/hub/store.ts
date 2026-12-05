@@ -3,7 +3,7 @@ import { appendFile, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFil
 import { basename, join } from "node:path";
 
 import { REPLY_TITLE_MAX, excerpt } from "../protocol.ts";
-import type { ChatMessage, ImageRef, Mark, MarkKind } from "../protocol.ts";
+import type { ChatMessage, ImageRef, Mark, MarkKind, ToolInfo } from "../protocol.ts";
 import type { ConsolePaths } from "../config.ts";
 
 const AGENT_KEY = /^[A-Za-z0-9_-]{8,80}$/;
@@ -64,6 +64,7 @@ export interface NewMessage {
 	author?: ChatMessage["author"];
 	image?: ImageRef;
 	replyTo?: ChatMessage["replyTo"];
+	tool?: ChatMessage["tool"];
 	ts?: string;
 }
 
@@ -191,8 +192,17 @@ export class HubStore {
 			for (const line of text.split("\n")) {
 				if (!line.trim()) continue;
 				try {
-					const parsed = JSON.parse(line) as ChatMessage;
+					const parsed = JSON.parse(line) as ChatMessage & { patch?: unknown };
 					if (typeof parsed?.id === "string" && typeof parsed.seq === "number") messages.push(parsed);
+					else if (typeof parsed?.patch === "string" && parsed.tool) {
+						// A tool call finished after its chip was written: apply the update. A chip trimmed away is ignored.
+						for (let i = messages.length - 1; i >= 0; i--) {
+							const target = messages[i] as ChatMessage;
+							if (target.id !== parsed.patch) continue;
+							if (target.tool) target.tool = { ...target.tool, ...parsed.tool };
+							break;
+						}
+					}
 				} catch {
 					// A torn final line from a crash is dropped.
 				}
@@ -221,6 +231,7 @@ export class HubStore {
 			...(input.author ? { author: input.author } : {}),
 			...(input.image ? { image: input.image } : {}),
 			...(input.replyTo ? { replyTo: input.replyTo } : {}),
+			...(input.tool ? { tool: input.tool } : {}),
 		};
 		messages.push(message);
 		const file = this.historyFile(key);
@@ -252,6 +263,36 @@ export class HubStore {
 			for (const id of droppedImages) await this.deleteImage(id);
 		});
 		return message;
+	}
+
+	/**
+	 * Updates how a tool call finished. Looks only at the newest messages (a call finishes soon after it starts),
+	 * records the change as one appended line, and returns the updated message, or undefined when there is nothing to update.
+	 */
+	async patchTool(key: string, callId: string, change: Partial<ToolInfo>, onlyIf?: (tool: ToolInfo) => boolean): Promise<ChatMessage | undefined> {
+		const messages = await this.history(key);
+		let target: ChatMessage | undefined;
+		for (let i = messages.length - 1; i >= 0 && i >= messages.length - 1000; i--) {
+			const candidate = messages[i] as ChatMessage;
+			if (candidate.tool?.callId === callId) {
+				target = candidate;
+				break;
+			}
+		}
+		if (!target?.tool || (onlyIf && !onlyIf(target.tool))) return undefined;
+		target.tool = { ...target.tool, ...change };
+		const line = `${JSON.stringify({ patch: target.id, tool: change })}\n`;
+		await this.serialize(`history:${key}`, async () => {
+			await mkdir(this.paths.history, { recursive: true, mode: 0o700 });
+			await appendFile(this.historyFile(key), line, { mode: 0o600 });
+		});
+		return target;
+	}
+
+	/** Tool calls still marked running among the newest messages (used when an agent stops or disconnects). */
+	async runningTools(key: string): Promise<string[]> {
+		const messages = await this.history(key);
+		return messages.slice(-300).flatMap((m) => (m.tool?.state === "running" ? [m.tool.callId] : []));
 	}
 
 	async tail(key: string, limit = 200): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
