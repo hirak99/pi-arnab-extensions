@@ -20,6 +20,7 @@ export const store = {
 	quote: null, // { messageId, title, flagged }
 	clearFlagOnReply: true,
 	expanded: new Set(), // message ids the user unfolded
+	openTools: new Set(), // ids of tool chips whose details are open
 	shownMsg: null, // message whose hover actions are pinned open (touch)
 	boardTab: "all",
 	users: new Map(), // user id -> display name

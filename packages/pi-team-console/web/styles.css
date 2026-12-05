@@ -184,6 +184,15 @@ main { grid-column:2; grid-row:4; display:grid; grid-template-rows:minmax(0,1fr)
 .katex-display { overflow-x:auto; overflow-y:hidden; padding:2px 0; }
 .tools { display:flex; flex-wrap:wrap; gap:6px; margin-left:44px; }
 .tool { font:12px ui-monospace,monospace; color:var(--muted); background:var(--panel2); border:1px solid var(--line); padding:2px 8px; border-radius:6px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tool.clickable { cursor:pointer; }
+.tool.clickable:hover, .tool.open { border-color:var(--accent, #6aa9ff); color:var(--fg, inherit); }
+.tool.running { border-style:dashed; }
+.tool.err { border-color:#c0504d; }
+.tdetail { margin:4px 0 4px 44px; padding:6px 10px; background:var(--panel2); border:1px solid var(--line); border-radius:8px; font-size:12px; }
+.tdetail .thead { color:var(--muted); margin-bottom:4px; }
+.tdetail pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; max-height:240px; overflow:auto; font:12px ui-monospace,monospace; user-select:text; }
+.tdetail .tnone { color:var(--muted); font-style:italic; }
+@media (max-width:700px) { .tdetail { margin-left:0; } }
 .note { align-self:center; max-width:760px; font-size:13px; color:var(--muted); background:var(--panel2); border:1px solid var(--line); border-radius:12px; padding:4px 14px; text-align:center; overflow-wrap:anywhere; }
 .note .md p { margin:0; }
 .note .md pre { text-align:left; }

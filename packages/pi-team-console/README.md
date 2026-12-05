@@ -88,10 +88,23 @@ times the budget.
   to a non-loopback address with `secure: false`.
 - Reload without restarting: send the hub `SIGHUP` (`systemctl --user reload
   pi-team-console`). Users (added, removed, new password), `history`, `server.name`,
-  `serverStats` and `push` take effect;
+  `serverStats`, `push` and `toolDetails` take effect;
   a removed user or one with a new password is signed out everywhere. Changes
   to `server.host`, `port` or `secure` need a restart and are reported. A config that fails to parse is
   rejected and the previous one stays in force.
+
+### Tool call details
+
+Tapping a tool chip in the chat opens a panel with the tool, when it started,
+how it ended (running, finished with the time taken, failed, or "ended without
+reporting a result" if the agent stopped first) and the exact command (for
+`bash`) or arguments. Tool *outputs* are never sent. File contents, message
+text and any long value are reduced to their size (`content: (1204 chars)`),
+the rest is shortened to 1 KB, and common secret shapes (passwords, tokens,
+API keys, `Authorization` headers, credentials in URLs) are replaced by `***`.
+That scrubbing is best effort, not a guarantee. To stop commands being shown
+at all, set `"toolDetails": false`; chips then still show their state. Chips
+recorded before this existed stay plain.
 
 ### Server stats (optional)
 

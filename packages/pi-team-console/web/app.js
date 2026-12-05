@@ -169,6 +169,14 @@ function handle(m) {
 			store.messages.push(m.message);
 			renderFeed("append");
 			break;
+		case "toolUpdate": {
+			if (m.agentKey !== store.selected || !store.loaded) break;
+			const target = store.messages.find((x) => x.id === m.messageId);
+			if (!target) break;
+			target.tool = m.tool;
+			renderFeed("keep");
+			break;
+		}
 		case "marks":
 			if (m.agentKey !== store.selected) break;
 			setMarks(m.marks);

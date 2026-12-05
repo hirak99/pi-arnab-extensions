@@ -1,5 +1,6 @@
 // Chat feed: message rendering, marks, folding, scrolling, older-history paging, read cursor.
 import { store, send, emit, nameOf, agentLabel, selectedAgent, toast } from "./store.js";
+import { chipClasses, stateText } from "./tool-format.js";
 import { esc, renderInline, renderMarkdown, stripTagLine, parseTags, fmtTime, dur } from "./render.js";
 
 const $ = (id) => document.getElementById(id);
@@ -134,14 +135,37 @@ function feedHtml() {
 		const marks = store.markIndex.get(m.id) ?? {};
 		if (m.role === "tool") {
 			let chips = "";
-			for (; i < list.length && list[i].role === "tool"; i++) chips += `<span class="tool" title="${esc(list[i].text)}">${esc(list[i].text)}</span>`;
+			let details = "";
+			for (; i < list.length && list[i].role === "tool"; i++) {
+				const c = list[i];
+				const open = Boolean(c.tool) && store.openTools.has(c.id);
+				const attrs = c.tool ? ` data-tid="${esc(c.id)}" role="button" tabindex="0" aria-expanded="${open}"` : "";
+				chips += `<span class="${chipClasses(c.tool, open)}"${attrs} title="${esc(c.text)}">${esc(c.text)}${c.tool?.state === "error" ? " ✗" : ""}</span>`;
+				if (open) details += toolDetailHtml(c);
+			}
 			i--;
-			html += `<div class="tools">${chips}</div>`;
+			html += `<div class="tools">${chips}</div>${details}`;
 		} else if (m.role === "user") html += userHtml(m, marks);
 		else if (m.role === "note") html += `<div class="note"><div class="md">${md(m.id, m.text, false)}</div></div>`;
 		else html += botHtml(m, marks, newestId);
 	}
 	return html;
+}
+
+function toggleTool(id) {
+	if (store.openTools.has(id)) store.openTools.delete(id);
+	else store.openTools.add(id);
+	renderFeed("keep");
+}
+
+/** The panel under a clicked chip: the tool, when it started, how it went, and the exact command or arguments. */
+function toolDetailHtml(m) {
+	const t = m.tool;
+	return (
+		`<div class="tdetail"><div class="thead">${esc(t.name)} · started ${esc(fmtTime(m.ts))} · ${esc(stateText(t))}</div>` +
+		(t.detail ? `<pre>${esc(t.detail)}</pre>` : `<div class="tnone">No arguments were recorded for this call.</div>`) +
+		"</div>"
+	);
 }
 
 /** Collapse tall bubbles; safe to call repeatedly (e.g. after images or fonts load). */
@@ -297,6 +321,8 @@ export function initFeed() {
 	feed.addEventListener("click", (e) => {
 		const t = e.target;
 		if (t.closest("a")) return;
+		const chip = t.closest("[data-tid]");
+		if (chip) return toggleTool(chip.dataset.tid);
 		const more = t.closest(".more");
 		if (more) {
 			const id = more.previousElementSibling.dataset.id;
