@@ -102,7 +102,10 @@ reporting a result" if the agent stopped first) and the exact command (for
 text and any long value are reduced to their size (`content: (1204 chars)`),
 the rest is shortened to 1 KB, and common secret shapes (passwords, tokens,
 API keys, `Authorization` headers, credentials in URLs) are replaced by `***`.
-That scrubbing is best effort, not a guarantee. To stop commands being shown
+Team messages (`team_send_message`, `team_reply`, `team_broadcast`) are the
+exception: their text is shown (cut to 700 characters), and the chip reads
+`📨 → <agent name>`, with the recipient's id replaced by the agent's name in
+the panel (ids the registry does not know stay as they are). That scrubbing is best effort, not a guarantee. To stop commands being shown
 at all, set `"toolDetails": false`; chips then still show their state. Chips
 recorded before this existed stay plain.
 

@@ -772,6 +772,23 @@ export class Hub {
 		this.scheduleAgents();
 	}
 
+	/**
+	 * Replaces team agent ids in a tool's arguments by the agent's name (`"<id>"` becomes `Name (<first 8 of the id>)`),
+	 * and returns the names found. Ids the registry does not know are left as they are.
+	 */
+	private nameTeamAgents(text: string): { text: string; names: string[] } {
+		const names: string[] = [];
+		const byId = new Map<string, string>();
+		for (const agent of this.registry.values()) byId.set(agent.registryId.toLowerCase(), agent.name);
+		const replaced = text.replace(/"?\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b"?/gi, (whole, id: string) => {
+			const name = byId.get(id.toLowerCase());
+			if (!name) return whole;
+			names.push(name);
+			return `${name} (${id.slice(0, 8)})`;
+		});
+		return { text: replaced, names };
+	}
+
 	/** Records how a tool call finished and tells the browsers looking at the agent. */
 	private async updateTool(key: string, callId: string, change: Partial<ToolInfo>, onlyIf?: (tool: ToolInfo) => boolean): Promise<void> {
 		const updated = await this.store.patchTool(key, callId, change, onlyIf);
@@ -924,16 +941,21 @@ export class Hub {
 			case "tool": {
 				if (!(await this.recordable(key))) return undefined;
 				if (typeof message.label !== "string" || !message.label.trim()) return undefined;
+				let label = message.label;
 				const callId = typeof message.toolCallId === "string" && message.toolCallId.length > 0 && message.toolCallId.length <= 120 ? message.toolCallId : undefined;
 				let tool: ToolInfo | undefined;
 				if (callId) {
 					const name = typeof message.toolName === "string" ? message.toolName.replace(/\s+/g, " ").trim().slice(0, 60) : "";
 					// The exact command, shortened and scrubbed; off entirely when toolDetails is false.
 					const raw = this.options.config.toolDetails && typeof message.detail === "string" ? message.detail.slice(0, TOOL_DETAIL_MAX) : "";
-					const detail = scrubSecrets(raw);
+					// Only team tools: a bash command is shown exactly as run.
+					const named = name.startsWith("team_") ? this.nameTeamAgents(raw) : { text: raw, names: [] };
+					const detail = scrubSecrets(named.text);
 					tool = { callId, name: name || "tool", state: "running", ...(detail ? { detail } : {}) };
+					// A team message names who it went to, right on the chip.
+					if (name === "team_send_message" && named.names.length === 1) label = `📨 → ${named.names[0]}`;
 				}
-				await this.appendAndBroadcast(key, { role: "tool", text: message.label.slice(0, 300), ...(tool ? { tool } : {}) });
+				await this.appendAndBroadcast(key, { role: "tool", text: label.slice(0, 300), ...(tool ? { tool } : {}) });
 				return undefined;
 			}
 			case "toolEnd": {

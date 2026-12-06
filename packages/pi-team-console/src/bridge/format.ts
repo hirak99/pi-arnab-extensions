@@ -38,9 +38,17 @@ function describeArg(key: string, value: unknown): string | undefined {
 		return `${key}: ${JSON.stringify(value)}`;
 	}
 	if (typeof value === "number" || typeof value === "boolean" || value === null) return `${key}: ${String(value)}`;
-	if (Array.isArray(value)) return `${key}: (${value.length} item${value.length === 1 ? "" : "s"})`;
+	if (Array.isArray(value)) {
+		// A short list of short strings (team names, ids) is shown as it is; anything else only by size.
+		const shown = value.every((item) => typeof item === "string" && item.length <= 60) ? JSON.stringify(value) : "";
+		return shown && shown.length <= 200 ? `${key}: ${shown}` : `${key}: (${value.length} item${value.length === 1 ? "" : "s"})`;
+	}
 	return `${key}: {…}`;
 }
+
+/** Team messaging tools: their message text is shown (cut), since reading it is the point of clicking the chip. */
+const TEAM_MESSAGE_TOOLS = new Set(["team_send_message", "team_reply", "team_broadcast"]);
+const TEAM_TEXT_MAX = 700;
 
 /**
  * What the chip shows when clicked: the exact command for `bash`, otherwise the arguments one per line.
@@ -56,6 +64,12 @@ export function toolDetail(toolName: string, args: unknown): string | undefined 
 		if (toolName === "bash" && key === "command") continue;
 		const line = describeArg(key, value);
 		if (line) lines.push(clip(line, 300));
+	}
+	if (TEAM_MESSAGE_TOOLS.has(toolName) && typeof record.text === "string" && record.text.trim()) {
+		// Replace the size-only line with the text itself, after a blank line.
+		const at = lines.findIndex((line) => line.startsWith("text: ("));
+		if (at >= 0) lines.splice(at, 1);
+		lines.push("", clip(record.text.trim(), TEAM_TEXT_MAX));
 	}
 	const text = lines.join("\n").trim();
 	return text ? clip(text, TOOL_DETAIL_MAX) : undefined;
