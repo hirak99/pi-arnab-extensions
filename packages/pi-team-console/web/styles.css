@@ -102,6 +102,7 @@ aside { grid-column:1; grid-row:2 / -1; background:var(--panel); border-right:1p
 .alias { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .alias.unread { font-weight:800; }
 .alias .udot { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--accent); margin-left:6px; vertical-align:middle; }
+.orig .model { font-family:ui-monospace,monospace; font-size:11px; opacity:.85; }
 .orig { color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .line2 { color:var(--muted); font-size:12px; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .line2.flag { color:var(--flag); font-weight:600; }

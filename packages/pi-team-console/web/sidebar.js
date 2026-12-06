@@ -2,6 +2,7 @@
 import { titleFor, waitingText } from "./running.js";
 import { store, send, selectAgent } from "./store.js";
 import { esc, dur, plainInline } from "./render.js";
+import { modelLabel } from "./model-label.js";
 
 const label = (a) => a.alias || a.name;
 const $ = (id) => document.getElementById(id);
@@ -12,7 +13,7 @@ function visible(a) {
 	if (needs && !(a.flags > 0)) return false;
 	if (unread && !(a.unread > 0)) return false;
 	const needle = q.trim().toLowerCase();
-	return !needle || `${a.alias ?? ""} ${a.name}`.toLowerCase().includes(needle);
+	return !needle || `${a.alias ?? ""} ${a.name} ${a.model ?? ""}`.toLowerCase().includes(needle);
 }
 
 function secondLine(a) {
@@ -27,6 +28,8 @@ function secondLine(a) {
 function row(a) {
 	const line = secondLine(a);
 	const unread = a.unread > 0 && !(a.flags > 0);
+	// An offline agent has no current model to show.
+	const model = a.state === "offline" ? "" : modelLabel(a.model);
 	const chips = [
 		a.flags > 0 ? `<span class="chip flag">⚑ ${a.flags}</span>` : "",
 		a.highlights > 0 ? `<span class="chip star">★ ${a.highlights}</span>` : "",
@@ -40,7 +43,7 @@ function row(a) {
 	return `<div class="${cls}" data-key="${esc(a.key)}">
 		<span class="ctl"><span class="pin" title="${a.pinned ? "Unpin" : "Pin to top"}">📌</span><span class="mute" title="${a.muted ? "Unmute" : "Mute unread dots"}">🔕</span></span><div class="dot ${esc(a.state)}" title="${esc(a.state)}"></div>
 		<div><div class="alias${unread ? " unread" : ""}">${esc(label(a))}${unread ? '<span class="udot"></span>' : ""}</div>
-		<div class="orig">${esc(a.name)}</div><div class="line2 ${line.cls ?? ""}">${esc(line.text)}</div></div>
+		<div class="orig">${esc(a.name)}${model ? ` <span class="model" title="${esc(a.model)}">· ${esc(model)}</span>` : ""}</div><div class="line2 ${line.cls ?? ""}">${esc(line.text)}</div></div>
 		<div class="chips">${chips}</div></div>`;
 }
 

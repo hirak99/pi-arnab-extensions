@@ -189,6 +189,9 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
 ## What you see
 
 - **Sidebar**: pinned agents first, then the rest, each alphabetical by alias.
+  The grey line under the name also shows the agent's current model without its
+  provider (`· sonnet-5-5`; the full id is the tooltip); offline agents show none,
+  and the search box matches the model too.
   Team chips filter by the registry's team tags. `⚑ Needs you` shows agents
   with open flags; `● Unread` shows agents with unread replies. Aliases are
   UI-only and the original name is always shown too.
