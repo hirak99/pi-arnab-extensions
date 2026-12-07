@@ -178,7 +178,7 @@ function fakeCtx(cwd: string, abort: () => void = () => undefined) {
 			find: (provider: string, id: string) => ({ provider, id }),
 		},
 		sessionManager: { getSessionId: () => KEY },
-		getContextUsage: () => ({ tokens: 100, contextWindow: 1000, percent: 10 }),
+		getContextUsage: (): { tokens: number | null; contextWindow: number; percent: number | null } => ({ tokens: 100, contextWindow: 1000, percent: 10 }),
 		abort,
 		reload: async () => undefined,
 		ui: {
@@ -540,6 +540,25 @@ test("a team_reply chip learns its recipient from the tool result and is renamed
 		assert.equal(done.tool.label, "📨 → Dev Agent 1");
 		assert.equal(done.tool.detail, 'to: Dev Agent 1 (6259e1f1)\nreply_to: "m1"\n\nDone.');
 		assert.deepEqual([done.tool.state, done.tool.durationMs], ["ok", 12]);
+	});
+});
+
+test("the context figure is cleared when Pi reports it unknown after compaction, and returns with the next response", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		const known = (percent: number) => (m: HubToBrowser): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.contextPercent === percent;
+		await fake.fire("agent_start", {}, ctx);
+		await browser.waitFor(known(10));
+
+		// Pi: no token count until the first response after compaction.
+		ctx.getContextUsage = () => ({ tokens: null, contextWindow: 1000, percent: null });
+		await fake.fire("session_compact", { reason: "manual", compactionEntry: { tokensBefore: 50000 } }, ctx);
+		const cleared = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.contextWindow === 1000 && agentOf(m)?.contextPercent === undefined && agentOf(m)?.contextTokens === undefined);
+		assert.equal(agentOf(cleared)?.contextWindow, 1000, "the window stays known, so the popover can say 'unknown of N'");
+
+		ctx.getContextUsage = () => ({ tokens: 40, contextWindow: 1000, percent: 4 });
+		await fake.fire("agent_end", {}, ctx);
+		const back = await browser.waitFor(known(4));
+		assert.equal(agentOf(back)?.contextTokens, 40);
 	});
 });
 

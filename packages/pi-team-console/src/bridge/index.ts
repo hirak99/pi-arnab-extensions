@@ -109,13 +109,17 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 
 	function currentStatus(): AgentStatus {
 		const ctx = ctxRef;
-		let contextPercent: number | undefined;
-		let contextTokens: number | undefined;
+		// null: Pi says the size is unknown (right after compaction, until the next response). It has to be
+		// sent, because the hub merges updates and would otherwise keep showing the pre-compaction figure.
+		let contextPercent: number | null | undefined;
+		let contextTokens: number | null | undefined;
 		let contextWindow: number | undefined;
 		try {
 			const usage = ctx?.getContextUsage?.();
-			if (typeof usage?.percent === "number") contextPercent = Math.round(usage.percent);
-			if (typeof usage?.tokens === "number") contextTokens = Math.round(usage.tokens);
+			if (usage && typeof usage.contextWindow === "number") {
+				contextPercent = typeof usage.percent === "number" ? Math.round(usage.percent) : null;
+				contextTokens = typeof usage.tokens === "number" ? Math.round(usage.tokens) : null;
+			}
 			if (typeof usage?.contextWindow === "number" && usage.contextWindow > 0) contextWindow = Math.round(usage.contextWindow);
 		} catch {
 			// Context usage is best-effort.
