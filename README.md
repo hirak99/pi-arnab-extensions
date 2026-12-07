@@ -45,6 +45,12 @@ Each needs its own configuration to do anything (`pi-team-console init`, and
 the Discord config described in its README). With a `git:` install, `<repo>` is
 the folder Pi cloned it to.
 
+## Recipes
+
+Short guides and example code for running a team of agents, in [`recipes/`](recipes/README.md):
+getting started, recommended setup and conventions, subscription usage meters for the
+Team Console, and `team-agent` (start, stop, clone agents; restore them after a reboot).
+
 ## Recommended companion plugins
 
 These are separate projects, not part of this repository and not loaded by it.
