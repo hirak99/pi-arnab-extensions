@@ -129,9 +129,15 @@ scripts can tell which agent runs them. Quote it: the name contains spaces.
 
 It follows `team_update` renames and is restored after `/reload` and when a
 session is resumed. It is unset before the session registers, after a new
-session starts in the same process, and when the extension is not loaded, so an
-empty value means "unknown", never a wrong name. The name is not unique; use
-the registration id where that matters.
+session starts in the same process, after the agent deletes its own
+registration, and when the extension is not loaded, so an empty value means
+"unknown". The name is not unique; use the registration id where that matters.
+
+The variable belongs to the process, not to a tool call. Pi runs subagents in the
+same process with their own copy of this extension; their start and stop leave
+the agent's name alone, and only the instance that set it removes it. A subagent
+that registers itself with `team_register` replaces the name for the whole
+process, which is not how team registration is meant to be used.
 
 ## Agent tools
 

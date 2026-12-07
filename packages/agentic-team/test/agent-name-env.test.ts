@@ -58,6 +58,7 @@ test("a command the agent runs sees its exact registered name, through register,
 	t.after(async () => {
 		for (const harness of open) await harness.shutdown("quit").catch(() => undefined);
 		Reflect.deleteProperty(globalThis, Symbol.for("pi-agentic-team.reload-bridge"));
+		Reflect.deleteProperty(globalThis, Symbol.for("pi-agentic-team.name-owner"));
 		if (previousRoot === undefined) delete process.env.PI_TEAM_DIR;
 		else process.env.PI_TEAM_DIR = previousRoot;
 		if (previousName === undefined) delete process.env[NAME];
@@ -114,4 +115,49 @@ test("a command the agent runs sees its exact registered name, through register,
 	open.push(fresh);
 	await fresh.start("new");
 	assert.equal(childSees(), "<unset>", "new session");
+});
+
+/** Cleans up the environment around a test that registers. */
+async function withRegisteredAgent(t: import("node:test").TestContext, run: (first: ReturnType<typeof createHarness>, open: Array<ReturnType<typeof createHarness>>, agentId: string, root: string) => Promise<void>) {
+	const root = await mkdtemp(join(tmpdir(), "pi-team-name-env-"));
+	const previousRoot = process.env.PI_TEAM_DIR;
+	const previousName = process.env[NAME];
+	process.env.PI_TEAM_DIR = root;
+	delete process.env[NAME];
+	const open: Array<ReturnType<typeof createHarness>> = [];
+	t.after(async () => {
+		for (const harness of open) await harness.shutdown("quit").catch(() => undefined);
+		Reflect.deleteProperty(globalThis, Symbol.for("pi-agentic-team.reload-bridge"));
+		Reflect.deleteProperty(globalThis, Symbol.for("pi-agentic-team.name-owner"));
+		if (previousRoot === undefined) delete process.env.PI_TEAM_DIR;
+		else process.env.PI_TEAM_DIR = previousRoot;
+		if (previousName === undefined) delete process.env[NAME];
+		else process.env[NAME] = previousName;
+		await rm(root, { recursive: true, force: true });
+	});
+	const first = createHarness(root, []);
+	open.push(first);
+	await first.start("startup");
+	const registered = (await first.tool("team_register", { duties: "Testing", name: "Dev Agent 2" })) as { details: { agent_id: string } };
+	assert.equal(childSees(), "Dev Agent 2");
+	await run(first, open, registered.details.agent_id, root);
+}
+
+test("a subagent session in the same process starting and stopping does not clear the agent's name", async (t) => {
+	await withRegisteredAgent(t, async (_first, open, _id, root) => {
+		// Pi runs a subagent in-process with its own copy of the extension; it has no registration.
+		const subagent = createHarness(root, []);
+		open.push(subagent);
+		await subagent.start("startup");
+		assert.equal(childSees(), "Dev Agent 2", "while the subagent runs");
+		await subagent.shutdown("quit");
+		assert.equal(childSees(), "Dev Agent 2", "after the subagent has finished");
+	});
+});
+
+test("deleting its own registration removes the name", async (t) => {
+	await withRegisteredAgent(t, async (first, _open, agentId) => {
+		await first.tool("team_delete_member", { agent_id: agentId, confirm: true });
+		assert.equal(childSees(), "<unset>");
+	});
 });

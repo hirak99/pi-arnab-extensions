@@ -19,10 +19,29 @@ const TEAM_NOTIFICATION_TYPE = "team-message-notification";
 /** The registered name, for scripts the agent runs (bash commands, jobs, watches inherit this process's environment). */
 const NAME_ENV = "PI_TEAM_AGENT";
 
-/** Sets the variable to the agent's exact registered name, or removes it when there is none. */
-function exposeName(name: string | undefined): void {
-	if (name) process.env[NAME_ENV] = name;
-	else delete process.env[NAME_ENV];
+const NAME_OWNER_KEY = Symbol.for("pi-agentic-team.name-owner");
+
+// process.env is shared by everything in the Pi process, and Pi runs in-process subagent sessions with their
+// own copy of this extension: they start and stop while the agent's session is registered. So the variable has
+// an owner, the extension instance that set it, and only that instance may remove it.
+
+/** Sets the variable to the agent's exact registered name; with no name, gives it up. */
+function claimName(owner: object, name: string | undefined): void {
+	if (!name) return releaseName(owner);
+	process.env[NAME_ENV] = name;
+	Reflect.set(globalThis, NAME_OWNER_KEY, owner);
+}
+
+/** Removes the variable, but only if `owner` is the one that set it. */
+function releaseName(owner: object): void {
+	if (Reflect.get(globalThis, NAME_OWNER_KEY) !== owner) return;
+	delete process.env[NAME_ENV];
+	Reflect.deleteProperty(globalThis, NAME_OWNER_KEY);
+}
+
+/** A value nobody here set (a leftover from outside the process) must not pass for this session's name. */
+function clearUnownedName(): void {
+	if (Reflect.get(globalThis, NAME_OWNER_KEY) === undefined) delete process.env[NAME_ENV];
 }
 
 interface TeamReloadBridge {
@@ -75,6 +94,7 @@ function messageResult(message: TeamMessage) {
 
 export default function teamExtension(pi: ExtensionAPI) {
 	const store = new TeamStore(process.env.PI_TEAM_DIR ?? join(homedir(), ".pi", "agentic-team"));
+	const nameOwner = {};
 	let selfAgentId: string | undefined;
 	let selfInstanceId: string | undefined;
 	let inboxDelivery: InboxDelivery | undefined;
@@ -125,7 +145,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 		const registration = await store.register(registrationInput(ctx, duties, name, teams), selfAgentId);
 		selfAgentId = registration.agent_id;
 		selfInstanceId = registration.instance_id;
-		exposeName(registration.name);
+		claimName(nameOwner, registration.name);
 		pi.appendEntry(REGISTRATION_ENTRY, { agent_id: registration.agent_id });
 		await startInboxDelivery(ctx);
 		return registration;
@@ -197,8 +217,9 @@ export default function teamExtension(pi: ExtensionAPI) {
 		inboxDelivery = undefined;
 		selfAgentId = undefined;
 		selfInstanceId = undefined;
-		// A new session in this process (/new, /resume) must not keep the previous one's name.
-		exposeName(undefined);
+		// A new session in this process (/new, /resume) must not keep the previous one's name. The old
+		// instance gave it up when it shut down; a registered session in this process keeps its own.
+		clearUnownedName();
 		const bridge = takeTeamReloadBridge();
 		const nextSessionId = ctx.sessionManager.getSessionId();
 		if (_event?.reason === "reload" && bridge?.sessionId === nextSessionId && bridge.root === ctx.cwd) {
@@ -206,7 +227,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 			selfInstanceId = bridge.instanceId;
 			// Read from the registry, not carried over the reload: the handoff written by an older version of
 			// this extension (the one being reloaded away from) has no name in it.
-			exposeName(await store.getAgent(bridge.agentId).then((agent) => agent.name, () => undefined));
+			claimName(nameOwner, await store.getAgent(bridge.agentId).then((agent) => agent.name, () => undefined));
 			await startInboxDelivery(ctx, bridge.delivered);
 			return;
 		}
@@ -232,7 +253,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 			const restored = await store.register(registrationInput(ctx, current.duties, current.name), restoredId);
 			selfAgentId = restored.agent_id;
 			selfInstanceId = restored.instance_id;
-			exposeName(restored.name);
+			claimName(nameOwner, restored.name);
 			await startInboxDelivery(ctx);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -252,7 +273,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 			inboxDelivery = undefined;
 			selfAgentId = undefined;
 			selfInstanceId = undefined;
-			exposeName(undefined);
+			releaseName(nameOwner);
 			return;
 		}
 		await inboxDelivery?.stop();
@@ -260,7 +281,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 		if (selfAgentId && selfInstanceId) await store.deactivate(selfAgentId, selfInstanceId);
 		selfAgentId = undefined;
 		selfInstanceId = undefined;
-		exposeName(undefined);
+		releaseName(nameOwner);
 	});
 
 	async function recordReceipt(messageId: string | undefined): Promise<void> {
@@ -376,7 +397,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 			})),
 		}),
 		async execute(_toolCallId, params) {
-			exposeName((await store.updateAgent(requireSelf(), params)).name);
+			claimName(nameOwner, (await store.updateAgent(requireSelf(), params)).name);
 			return {
 				content: [{ type: "text" as const, text: "Team registration updated." }],
 				details: { updated: true },
@@ -443,6 +464,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 				inboxDelivery = undefined;
 				selfAgentId = undefined;
 				selfInstanceId = undefined;
+				releaseName(nameOwner);
 				pi.appendEntry(REGISTRATION_ENTRY, { agent_id: null });
 			}
 			return {
