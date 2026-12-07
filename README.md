@@ -13,6 +13,7 @@ Loaded by default:
 | Agentic Team | `packages/agentic-team` | Original project; Apache-2.0 |
 | Watch | `packages/pi-watch` | Original project; Apache-2.0 |
 | Background Jobs | `packages/pi-background-jobs` | Original project; Apache-2.0 |
+| Compact At | `packages/pi-compact-at` | Original project; Apache-2.0 (does nothing until you set a limit) |
 
 Optional, **off by default** (in this repository, not loaded by `pi install`):
 

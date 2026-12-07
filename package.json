@@ -12,12 +12,13 @@
   ],
   "scripts": {
     "build": "npm run build --workspace=pi-discord-remote",
-    "check": "npm run check --workspace=pi-output-store && npm run check --workspace=pi-durable-inbox && npm run check --workspace=pi-discord-remote && npm run check --workspace=pi-agentic-team && npm run check --workspace=pi-watch && npm run check --workspace=pi-background-jobs && npm run check --workspace=pi-team-console"
+    "check": "npm run check --workspace=pi-output-store && npm run check --workspace=pi-durable-inbox && npm run check --workspace=pi-discord-remote && npm run check --workspace=pi-agentic-team && npm run check --workspace=pi-watch && npm run check --workspace=pi-background-jobs && npm run check --workspace=pi-compact-at && npm run check --workspace=pi-team-console"
   },
   "pi": {
     "extensions": [
       "./packages/agentic-team/src/index.ts",
       "./packages/pi-background-jobs/src/index.ts",
+      "./packages/pi-compact-at/src/index.ts",
       "./packages/pi-watch/src/index.ts"
     ]
   }
