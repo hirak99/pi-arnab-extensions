@@ -26,6 +26,14 @@ export function contextLines(agent) {
 	} else if (typeof agent.contextPercent === "number") {
 		lines.push({ main: `${Math.round(agent.contextPercent)}% of the context window` });
 	}
+	if (typeof agent.compactAt === "number") {
+		const tokens = agent.contextTokens;
+		const note = typeof tokens === "number" ? (tokens >= agent.compactAt ? "reached; compacts when the run ends" : `${fmtCount(agent.compactAt - tokens)} tokens to go`) : "";
+		lines.push({ main: `Compacts at ${fmtCount(agent.compactAt)} tokens${note ? ` (${note})` : ""}` });
+		lines.push({ sub: "Your limit, checked when a run ends. Change it with /compact-at." });
+	} else if (agent.compactAt === null) {
+		lines.push({ sub: "No compaction limit. Set one with /compact-at 250k." });
+	}
 	if (agent.model) lines.push({ sub: `Model: ${agent.model}` });
 	lines.push({ sub: "An estimate by Pi, so it can differ a little from the provider's own count." });
 	return lines;

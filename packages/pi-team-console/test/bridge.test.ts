@@ -6,7 +6,7 @@ import test from "node:test";
 
 import piTeamConsole, { STARTUP_COUNT_RETRY_MS } from "../src/bridge/index.ts";
 import { BridgeClient } from "../src/bridge/client.ts";
-import { classifyForeignUserText, customNoteText, formatWebPrompt, toolLabel } from "../src/bridge/format.ts";
+import { classifyForeignUserText, customNoteText, formatLimit, formatWebPrompt, toolLabel } from "../src/bridge/format.ts";
 import type { AgentStatus, HubToBrowser } from "../src/protocol.ts";
 import { KEY, KEY2, PNG, agentOf, agentsMsg, fixture, login, openBrowser } from "./helpers.ts";
 
@@ -30,6 +30,10 @@ test("foreign user text is classified as Discord or terminal", () => {
 		author: { id: "terminal", name: "Terminal", origin: "terminal" },
 		text: "plain typed text",
 	});
+});
+
+test("token limits read as 250k and 1.5m", () => {
+	assert.deepEqual([250_000, 262_144, 1_500_000, 1_000_000, 999, 50_000].map(formatLimit), ["250k", "262k", "1.5m", "1m", "999", "50k"]);
 });
 
 test("tool chips show paths but never commands or output", () => {
@@ -753,6 +757,115 @@ test("/compact starts compaction with optional instructions, refuses while worki
 		await second;
 		assert.deepEqual(compactCalls, ["keep the schema decisions", undefined]);
 		assert.equal(fake.sent.length, 0, "the command never reaches the model");
+	});
+});
+
+/** Stands in for pi-compact-at: answers status and set over the event bus like the real extension. */
+function fakeCompactAt(fake: { events: { on: (n: string, h: (e: any) => void) => unknown; emit: (n: string, e: any) => void } }, state: { limit: number | null; ready: boolean; readyAtAsk?: number }) {
+	let asks = 0;
+	fake.events.on("pi-compact-at:request:v1", (event) => {
+		if (++asks >= (state.readyAtAsk ?? Infinity)) state.ready = true;
+		if (!state.ready) return; // the real one does not answer before its session has started
+		const reply = (body: Record<string, unknown>) =>
+			fake.events.emit("pi-compact-at:response:v1", { schema_version: "pi-compact-at.extension-response.v1", request_id: event.request_id, operation: event.operation, ...body });
+		if (event.operation === "set") {
+			const wanted = String(event.text).toLowerCase();
+			const limit = wanted === "off" ? null : /^\d+k$/.test(wanted) ? Number.parseInt(wanted, 10) * 1000 : undefined;
+			if (limit === undefined || (limit !== null && limit < 50_000)) return reply({ ok: false, error: "The limit must be at least 50k tokens, or compaction would repeat every run." });
+			state.limit = limit;
+			fake.events.emit("pi-compact-at:changed:v1", { limit });
+		}
+		reply({ ok: true, result: { limit: state.limit, min: 50_000 } });
+	});
+}
+
+const limitOf = (m: HubToBrowser) => (agentsMsg(m) ? agentOf(m)?.compactAt : "no agents message");
+
+test("the compaction limit of pi-compact-at is reported when that extension is loaded, kept current, and absent when it is not", async () => {
+	const saved = STARTUP_COUNT_RETRY_MS.splice(0, STARTUP_COUNT_RETRY_MS.length, ...Array(12).fill(20));
+	try {
+		await withExtension(async ({ browser, fake, ctx }) => {
+			// Silent for the first three questions (the start and two retries), as before its session has started.
+			const state = { limit: 250_000 as number | null, ready: false, readyAtAsk: 4 };
+			fakeCompactAt(fake, state);
+			// Jobs and watches are ready at once; the retries must go on until pi-compact-at is too
+			// (they would otherwise stop after two answers from those).
+			for (const [request, response, schema, key] of [
+				["pi-background-jobs:request:v1", "pi-background-jobs:response:v1", "pi-background-jobs.extension-response.v1", "tasks"],
+				["pi-watch:request:v1", "pi-watch:response:v1", "pi-watch.extension-response.v1", "watches"],
+			] as const)
+				fake.events.on(request, (event) => fake.events.emit(response, { schema_version: schema, request_id: event.request_id, operation: "status", ok: true, result: { [key]: [] } }));
+			await fake.fire("agent_start", {}, ctx);
+			assert.equal(agentOf(await browser.waitFor(agentsMsg, "current"))?.compactAt, undefined, "asked and not answered yet: nothing is claimed");
+			await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => limitOf(m) === 250_000, "found by the startup retries");
+
+			// Set from the terminal (not the console): the extension announces it.
+			state.limit = 300_000;
+			fake.events.emit("pi-compact-at:changed:v1", { limit: 300_000 });
+			await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => limitOf(m) === 300_000, "announced change");
+			fake.events.emit("pi-compact-at:changed:v1", { limit: null });
+			await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.compactAt === null, "removed: available, none set");
+			fake.events.emit("pi-compact-at:changed:v1", { limit: -5 });
+			fake.events.emit("pi-compact-at:changed:v1", { limit: "soon" });
+			fake.events.emit("pi-compact-at:changed:v1", { limit: 1e300 });
+			fake.events.emit("pi-compact-at:changed:v1", { limit: 400_000 });
+			const after = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => limitOf(m) === 400_000, "junk is ignored");
+			assert.equal(agentOf(after)?.compactAt, 400_000);
+		});
+	} finally {
+		STARTUP_COUNT_RETRY_MS.splice(0, STARTUP_COUNT_RETRY_MS.length, ...saved);
+	}
+});
+
+test("without pi-compact-at there is no limit in the status, and /compact-at says it is not loaded", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		await fake.fire("agent_start", {}, ctx);
+		const status = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.model === "anthropic/sonnet");
+		assert.equal("compactAt" in (agentOf(status) ?? {}), false);
+		browser.send({ type: "send", agentKey: KEY, text: "/compact-at 250k" });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "note" && /pi-compact-at extension is not loaded/.test(m.message.text));
+		assert.equal(fake.sent.length, 0, "the command never reaches the model");
+	});
+});
+
+test("/compact-at shows, sets and removes the limit, and says why a value is refused", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		const state = { limit: null as number | null, ready: true };
+		fakeCompactAt(fake, state);
+		await fake.fire("agent_start", {}, ctx);
+		const noteIs = (pattern: RegExp) => (m: HubToBrowser): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "note" && pattern.test(m.message.text);
+		const run = async (text: string, pattern: RegExp) => {
+			const seen = browser.waitFor(noteIs(pattern), text);
+			browser.send({ type: "send", agentKey: KEY, text });
+			await seen;
+		};
+		await run("/compact-at", /^No compaction limit\. Set one with \/compact-at 250k\./);
+		await run("/compact-at 250k", /^Will compact when a run ends with the context at 250k or more\./);
+		assert.equal(state.limit, 250_000);
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => limitOf(m) === 250_000, "the status follows");
+		await run("/compact-at", /^Compacts when a run ends with the context at 250k or more\. The context is now 100/);
+		await run("/compact-at 1k", /^❌ The limit must be at least 50k/);
+		assert.equal(state.limit, 250_000, "a refused value changes nothing");
+		await run("/compact-at off", /^Compaction limit removed\./);
+		assert.equal(state.limit, null);
+		assert.equal(fake.sent.length, 0, "no command reaches the model");
+	});
+});
+
+test("a compaction caused by the limit says so, once; a manual one from the terminal says it was requested", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		const noteIs = (pattern: RegExp) => (m: HubToBrowser): m is Extract<HubToBrowser, { type: "message" }> => m.type === "message" && m.message.role === "note" && pattern.test(m.message.text);
+		fake.events.emit("pi-compact-at:triggered:v1", { limit: 250_000, tokens: 262_144 });
+		await fake.fire("session_before_compact", { reason: "manual" }, ctx);
+		await browser.waitFor(noteIs(/Compacting the conversation \(the context reached your 250k limit, at 262k\)…/));
+		await fake.fire("session_compact", { reason: "manual", compactionEntry: { tokensBefore: 262144 } }, ctx);
+		await browser.waitFor(noteIs(/Conversation compacted/));
+
+		// The notice was used up: a later compaction is not blamed on the limit.
+		await fake.fire("session_before_compact", { reason: "manual" }, ctx);
+		await browser.waitFor(noteIs(/Compacting the conversation \(requested manually\)…/));
+		await fake.fire("session_compact", { reason: "manual", compactionEntry: { tokensBefore: 1000 } }, ctx);
+		await browser.waitFor(noteIs(/Conversation compacted/));
 	});
 });
 

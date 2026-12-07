@@ -34,3 +34,13 @@ test("the pill is offered only when the agent reported something about its conte
 	assert.equal(hasContext(undefined), false);
 	assert.equal(fmtCount(1234567.4), "1,234,567");
 });
+
+test("the popover shows the compaction limit, how far away it is, and how to change it", () => {
+	const near = text(contextLines({ contextTokens: 180_000, contextWindow: 1_000_000, compactAt: 250_000 }));
+	assert.equal(near[2], "Compacts at 250,000 tokens (70,000 tokens to go)");
+	assert.match(String(near[3]), /Change it with \/compact-at/);
+	assert.equal(text(contextLines({ contextTokens: 262_000, contextWindow: 1_000_000, compactAt: 250_000 }))[2], "Compacts at 250,000 tokens (reached; compacts when the run ends)");
+	assert.equal(text(contextLines({ contextWindow: 1_000_000, compactAt: 250_000 }))[2], "Compacts at 250,000 tokens", "no distance while the size is unknown");
+	assert.match(text(contextLines({ contextTokens: 5, contextWindow: 10, compactAt: null })).join("\n"), /No compaction limit\. Set one with \/compact-at 250k\./);
+	assert.equal(text(contextLines({ contextTokens: 5, contextWindow: 10 })).join("\n").includes("compact"), false, "silent when the extension is not loaded");
+});

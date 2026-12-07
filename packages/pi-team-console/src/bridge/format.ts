@@ -2,6 +2,13 @@ import { TOOL_DETAIL_MAX, excerpt } from "../protocol.ts";
 import type { MessageAuthor, PromptFromWeb } from "../protocol.ts";
 
 /** Compact tool chip text for the feed. Only paths are shown; commands and output never are. */
+/** 250000 -> "250k", 1500000 -> "1.5m"; for the compaction limit. */
+export function formatLimit(tokens: number): string {
+	if (tokens >= 1_000_000) return `${Math.round(tokens / 100_000) / 10}m`;
+	if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
+	return String(Math.round(tokens));
+}
+
 export function toolLabel(toolName: string, args: unknown): string {
 	const record = args !== null && typeof args === "object" ? (args as Record<string, unknown>) : {};
 	const path = typeof record.path === "string" && record.path.trim() ? ` ${record.path.trim().slice(0, 120)}` : "";

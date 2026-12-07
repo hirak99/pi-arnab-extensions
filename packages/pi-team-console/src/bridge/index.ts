@@ -8,7 +8,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 import { createControlCommands, isControlMessage, runControlMessage } from "pi-discord-remote/extensions/control-commands.ts";
-import type { ControlEnv } from "pi-discord-remote/extensions/control-commands.ts";
+import type { ControlCommand, ControlEnv } from "pi-discord-remote/extensions/control-commands.ts";
 
 import { consoleDir, consolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
@@ -18,7 +18,7 @@ import type { AgentStatus, PromptFromWeb, StatusItem, TaskItem } from "../protoc
 import { BridgeClient } from "./client.ts";
 import { renderCallText, renderResultText } from "./render.ts";
 import type { Style, WebTool } from "./render.ts";
-import { classifyForeignUserText, customNoteText, formatWebPrompt, noteBody, toolDetail, toolLabel } from "./format.ts";
+import { classifyForeignUserText, customNoteText, formatLimit, formatWebPrompt, noteBody, toolDetail, toolLabel } from "./format.ts";
 
 const JOB_REQUEST_CHANNEL = "pi-background-jobs:request:v1";
 const JOB_RESPONSE_CHANNEL = "pi-background-jobs:response:v1";
@@ -28,6 +28,15 @@ const WATCH_REQUEST_CHANNEL = "pi-watch:request:v1";
 const WATCH_RESPONSE_CHANNEL = "pi-watch:response:v1";
 const WATCH_REQUEST_SCHEMA = "pi-watch.extension-request.v1";
 const WATCH_RESPONSE_SCHEMA = "pi-watch.extension-response.v1";
+/** pi-compact-at is optional; the console only talks to it over pi.events. */
+const COMPACT_REQUEST_CHANNEL = "pi-compact-at:request:v1";
+const COMPACT_RESPONSE_CHANNEL = "pi-compact-at:response:v1";
+const COMPACT_CHANGED_CHANNEL = "pi-compact-at:changed:v1";
+const COMPACT_TRIGGERED_CHANNEL = "pi-compact-at:triggered:v1";
+const COMPACT_REQUEST_SCHEMA = "pi-compact-at.extension-request.v1";
+const COMPACT_RESPONSE_SCHEMA = "pi-compact-at.extension-response.v1";
+/** How long a "limit reached" notice stays valid for the compaction it announces. */
+const LIMIT_TRIGGER_TTL_MS = 10_000;
 const STATUS_TIMEOUT_MS = 500;
 /**
  * After a start or /reload the jobs and watch extensions may not have set up their session yet (they answer with an
@@ -78,6 +87,11 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	let compacting = false;
 	/** The /compact command already told the user, so the start event does not say it again. */
 	let compactAnnounced = false;
+	/** The pi-compact-at limit: a number, null for "available, none set", undefined when it is not loaded (or has not answered yet). */
+	let compactAt: number | null | undefined;
+	/** The limit that is about to cause a compaction, so its start note can say why. */
+	let limitTrigger: { limit: number; tokens: number; at: number } | undefined;
+	const pendingCompactAt = new Map<string, (reply: { ok: boolean; result?: { limit?: unknown }; error?: string } | undefined) => void>();
 	let jobs = 0;
 	let watches = 0;
 	let jobItems: StatusItem[] = [];
@@ -140,6 +154,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 			...(contextPercent !== undefined ? { contextPercent } : {}),
 			...(contextTokens !== undefined ? { contextTokens } : {}),
 			...(contextWindow !== undefined ? { contextWindow } : {}),
+			...(compactAt !== undefined ? { compactAt } : {}),
 			jobs,
 			watches,
 			subagents: subagents.size,
@@ -204,17 +219,51 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		return true;
 	}
 
-	/** True when both status APIs answered. */
-	async function refreshCounts(): Promise<boolean> {
+	/** Asks pi-compact-at; undefined when it is not loaded (or not ready), which is normal. */
+	function askCompactAt(operation: "status" | "set", extra: Record<string, unknown> = {}): Promise<{ ok: boolean; result?: { limit?: unknown }; error?: string } | undefined> {
+		const requestId = randomUUID();
+		return new Promise((resolveAsk) => {
+			const timer = setTimeout(() => {
+				pendingCompactAt.delete(requestId);
+				resolveAsk(undefined);
+			}, STATUS_TIMEOUT_MS);
+			timer.unref();
+			pendingCompactAt.set(requestId, (reply) => {
+				clearTimeout(timer);
+				pendingCompactAt.delete(requestId);
+				resolveAsk(reply);
+			});
+			try {
+				pi.events.emit(COMPACT_REQUEST_CHANNEL, { schema_version: COMPACT_REQUEST_SCHEMA, request_id: requestId, operation, ...extra });
+			} catch {
+				clearTimeout(timer);
+				pendingCompactAt.delete(requestId);
+				resolveAsk(undefined);
+			}
+		});
+	}
+
+	/** Takes a limit from the extension: a sane token count, or null for none. True when it changed. */
+	function takeCompactAt(limit: unknown): boolean {
+		const next = limit === null ? null : typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
+		if (next === undefined || next === compactAt) return false;
+		compactAt = next;
+		return true;
+	}
+
+	/** True when both status APIs answered. `probe`: also look for pi-compact-at, which is only worth asking after a start or reload. */
+	async function refreshCounts(probe = false): Promise<boolean> {
 		if (!enabled) return false;
 		const myEpoch = epoch;
 		const tasksChanged = refreshTasks();
-		const [jobList, watchList] = await Promise.all([
+		const [jobList, watchList, limitReply] = await Promise.all([
 			queryStatus(JOB_REQUEST_CHANNEL, JOB_REQUEST_SCHEMA),
 			queryStatus(WATCH_REQUEST_CHANNEL, WATCH_REQUEST_SCHEMA),
+			probe || compactAt !== undefined ? askCompactAt("status") : Promise.resolve(undefined),
 		]);
 		if (myEpoch !== epoch || !enabled) return false;
 		let changed = tasksChanged;
+		if (limitReply?.ok && takeCompactAt(limitReply.result?.limit)) changed = true;
 		if (jobList) {
 			const running = jobList.filter((task) => task.status === "running");
 			const items = running.slice(0, STATUS_ITEMS_MAX).map((task) => ({ name: clip(task.name) || "(unnamed job)" }));
@@ -249,8 +298,9 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 			if (delay === undefined) return;
 			settleTimer = setTimeout(async () => {
 				if (myEpoch !== epoch || !enabled) return;
-				answered = (await refreshCounts()) ? answered + 1 : 0;
-				if (answered < 2) attempt(index + 1);
+				answered = (await refreshCounts(true)) ? answered + 1 : 0;
+				// pi-compact-at may simply not be loaded, so its silence only ends the retries with the schedule.
+				if (answered < 2 || compactAt === undefined) attempt(index + 1);
 			}, delay);
 			settleTimer.unref();
 		};
@@ -270,6 +320,24 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		};
 		responseUnsubscribers.push(pi.events.on(JOB_RESPONSE_CHANNEL, respond(JOB_RESPONSE_SCHEMA, "tasks")));
 		responseUnsubscribers.push(pi.events.on(WATCH_RESPONSE_CHANNEL, respond(WATCH_RESPONSE_SCHEMA, "watches")));
+		responseUnsubscribers.push(
+			pi.events.on(COMPACT_RESPONSE_CHANNEL, (event: AnyCtx) => {
+				if (event?.schema_version !== COMPACT_RESPONSE_SCHEMA) return;
+				pendingCompactAt.get(event?.request_id)?.({ ok: event?.ok === true, result: event?.result, error: typeof event?.error === "string" ? event.error : undefined });
+			}),
+		);
+		responseUnsubscribers.push(
+			pi.events.on(COMPACT_CHANGED_CHANNEL, (event: AnyCtx) => {
+				if (takeCompactAt(event?.limit)) pushStatus();
+			}),
+		);
+		responseUnsubscribers.push(
+			pi.events.on(COMPACT_TRIGGERED_CHANNEL, (event: AnyCtx) => {
+				const limit = Number(event?.limit);
+				const tokens = Number(event?.tokens);
+				if (Number.isFinite(limit) && Number.isFinite(tokens)) limitTrigger = { limit, tokens, at: Date.now() };
+			}),
+		);
 		responseUnsubscribers.push(
 			pi.events.on("subagents:started", (event: AnyCtx) => {
 				if (event?.id) {
@@ -375,7 +443,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 			},
 		});
 		client.start();
-		void refreshCounts();
+		void refreshCounts(true);
 		settleCounts();
 	}
 
@@ -387,6 +455,8 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		unsubscribeBus();
 		for (const settle of pendingStatus.values()) settle(undefined);
 		pendingStatus.clear();
+		for (const settle of pendingCompactAt.values()) settle(undefined);
+		pendingCompactAt.clear();
 		if (ctx?.hasUI) ctx.ui.setStatus("pi-team-console", undefined);
 	}
 
@@ -418,13 +488,39 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	async function runControl(text: string): Promise<void> {
 		let reply: string;
 		try {
-			reply = await runControlMessage(text, buildControlEnv(), WEB_COMMANDS, "/");
+			reply = await runControlMessage(text, buildControlEnv(), [...WEB_COMMANDS, compactAtCommand], "/");
 		} catch (error) {
 			reply = `❌ Command failed: ${error instanceof Error ? error.message : String(error)}`;
 		}
 		client?.send({ type: "message", role: "note", text: reply });
 		pushStatus();
 	}
+
+	const compactAtCommand: ControlCommand = {
+		name: "compact-at",
+		usage: "/compact-at [250k|off]",
+		description: "Show, set (e.g. 250k) or remove the token limit at which the conversation is compacted",
+		run: async (args) => {
+			const text = args.trim();
+			const missing = "ℹ️ The pi-compact-at extension is not loaded in this agent, so there is no compaction limit. Add it to the extensions list and /reload.";
+			const reply = await askCompactAt(text === "" ? "status" : "set", text === "" ? {} : { text });
+			if (!reply) return missing;
+			if (!reply.ok) return `❌ ${(reply.error ?? "Could not set the limit").slice(0, 300)}`;
+			const known = takeCompactAt(reply.result?.limit);
+			if (known) pushStatus();
+			const limit = compactAt;
+			if (text !== "") return limit === null || limit === undefined ? "Compaction limit removed." : `Will compact when a run ends with the context at ${formatLimit(limit)} or more.`;
+			if (limit === null || limit === undefined) return "No compaction limit. Set one with /compact-at 250k.";
+			let now = "";
+			try {
+				const used = ctxRef?.getContextUsage?.()?.tokens;
+				if (typeof used === "number") now = ` The context is now ${formatLimit(used)}.`;
+			} catch {
+				// Best effort.
+			}
+			return `Compacts when a run ends with the context at ${formatLimit(limit)} or more.${now}`;
+		},
+	};
 
 	function buildControlEnv(): ControlEnv {
 		const ctx = ctxRef;
@@ -749,11 +845,20 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	pi.on("session_before_compact", async (event: AnyCtx) => {
 		compacting = true;
 		if (!compactAnnounced && client) {
-			const why =
-				event?.reason === "threshold" ? " (the context is nearly full)" : event?.reason === "overflow" ? " (the context overflowed; the turn is retried afterwards)" : "";
+			const trigger = limitTrigger && Date.now() - limitTrigger.at < LIMIT_TRIGGER_TTL_MS ? limitTrigger : undefined;
+			const why = trigger
+				? ` (the context reached your ${formatLimit(trigger.limit)} limit, at ${formatLimit(trigger.tokens)})`
+				: event?.reason === "threshold"
+					? " (the context is nearly full)"
+					: event?.reason === "overflow"
+						? " (the context overflowed; the turn is retried afterwards)"
+						: event?.reason === "manual"
+							? " (requested manually)"
+							: "";
 			client.send({ type: "message", role: "note", text: `🗜️ Compacting the conversation${why}…` });
 		}
 		compactAnnounced = false;
+		limitTrigger = undefined;
 		pushStatus();
 	});
 

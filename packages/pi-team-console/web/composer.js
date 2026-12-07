@@ -2,17 +2,10 @@
 import { store, send, on, selectedAgent, toast } from "./store.js";
 import { esc } from "./render.js";
 import { goLatest, setStick } from "./feed.js";
+import { matchCommands } from "./command-menu.js";
 
 const $ = (id) => document.getElementById(id);
 
-const COMMANDS = [
-	{ name: "/model", args: "[name]", help: "Show, list, or switch the model" },
-	{ name: "/thinking", args: "[level]", help: "Show or set the thinking level" },
-	{ name: "/reload", args: "", help: "Reload extensions, skills, and context files" },
-	{ name: "/compact", args: "[instructions]", help: "Compact the conversation to free context (agent must be idle)" },
-	{ name: "/stop", args: "", help: "Interrupt the agent's current work" },
-	{ name: "/help", args: "", help: "List available commands" },
-];
 let menuItems = [];
 let menuIndex = 0;
 const drafts = new Map(); // agentKey -> unsent text
@@ -25,7 +18,7 @@ function menuQuery() {
 
 function renderMenu() {
 	const q = menuQuery();
-	menuItems = q === null ? [] : COMMANDS.filter((c) => c.name.slice(1).startsWith(q));
+	menuItems = q === null ? [] : matchCommands(q, selectedAgent());
 	const menu = $("cmdmenu");
 	menu.hidden = menuItems.length === 0;
 	if (menu.hidden) return;

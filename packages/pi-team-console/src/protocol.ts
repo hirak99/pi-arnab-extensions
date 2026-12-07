@@ -228,6 +228,8 @@ export interface AgentStatus {
 	/** Pi's estimate of the tokens in context, null/absent when unknown (just after a compaction). */
 	contextTokens?: number | null;
 	contextWindow?: number | null;
+	/** pi-compact-at's limit in tokens; null when that extension is loaded with no limit set; absent when it is not loaded. */
+	compactAt?: number | null;
 	jobs?: number;
 	watches?: number;
 	subagents?: number;
@@ -259,6 +261,8 @@ export interface AgentSummary {
 	contextPercent?: number;
 	contextTokens?: number;
 	contextWindow?: number;
+	/** See AgentStatus.compactAt. */
+	compactAt?: number | null;
 	jobs: number;
 	watches: number;
 	subagents: number;

@@ -1271,6 +1271,26 @@ test("context token counts from a bridge reach browsers only as sane whole numbe
 	}
 });
 
+test("the compaction limit from a bridge reaches browsers only as a positive whole number or null", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const bridge = await openBridge(fx, KEY, { busy: false, compactAt: 250_000 });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.compactAt === 250_000);
+		bridge.send({ type: "status", status: { busy: false, compactAt: null } } satisfies BridgeToHub);
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.compactAt === null);
+
+		for (const bad of [0, -5, 1.5, "250k", Number.MAX_VALUE, {}]) {
+			bridge.send({ type: "status", status: { busy: true, compactAt: bad } } as unknown as BridgeToHub); // deliberately malformed
+			await arnab.next((m) => agentsMsg(m) && agentOf(m)?.compactAt === undefined && agentOf(m)?.state === "busy", JSON.stringify(bad));
+			bridge.send({ type: "status", status: { busy: false, compactAt: 300_000 } } satisfies BridgeToHub);
+			await arnab.next((m) => agentsMsg(m) && agentOf(m)?.compactAt === 300_000, "recovers");
+		}
+	} finally {
+		await fx.cleanup();
+	}
+});
+
 test("windows of history: around a message, and the messages after a sequence number", async () => {
 	const fx = await fixture();
 	try {

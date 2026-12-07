@@ -713,6 +713,7 @@ export class Hub {
 			// Token counts are shown to people, so only sane whole numbers pass.
 			...(Number.isSafeInteger(status?.contextTokens) && (status?.contextTokens as number) >= 0 ? { contextTokens: status?.contextTokens as number } : {}),
 			...(Number.isSafeInteger(status?.contextWindow) && (status?.contextWindow as number) > 0 ? { contextWindow: status?.contextWindow as number } : {}),
+			...(status?.compactAt === null || (Number.isSafeInteger(status?.compactAt) && (status?.compactAt as number) > 0) ? { compactAt: status?.compactAt as number | null } : {}),
 			jobs: status?.jobs ?? 0,
 			watches: status?.watches ?? 0,
 			subagents: status?.subagents ?? 0,
