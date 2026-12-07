@@ -1,3 +1,7 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import piCompactAt, { LIMIT_ENTRY } from "../src/index.ts";
 import { REQUEST_CHANNEL, REQUEST_SCHEMA, RESPONSE_CHANNEL, TRIGGERED_CHANNEL } from "../src/status-api.ts";
 
@@ -5,7 +9,19 @@ export { LIMIT_ENTRY };
 
 type Handler = (event: any, ctx: any) => unknown;
 
-export function harness(opts: { entries?: unknown[] } = {}) {
+const scratch: string[] = [];
+process.on("exit", () => {
+	for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
+});
+
+/** `config`: the default-limit file's content before the session starts (an object, or raw text). */
+export function harness(opts: { entries?: unknown[]; config?: unknown } = {}) {
+	// Never the real file in ~/.pi/agent: every harness gets its own.
+	const dir = mkdtempSync(join(tmpdir(), "pi-compact-at-test-"));
+	scratch.push(dir);
+	const configFile = join(dir, "pi-compact-at.json");
+	process.env.PI_COMPACT_AT_CONFIG = configFile;
+	if (opts.config !== undefined) writeFileSync(configFile, typeof opts.config === "string" ? opts.config : JSON.stringify(opts.config));
 	const handlers = new Map<string, Handler[]>();
 	const busHandlers = new Map<string, Array<(event: any) => void>>();
 	const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
@@ -58,6 +74,9 @@ export function harness(opts: { entries?: unknown[] } = {}) {
 		compactions,
 		triggers,
 		responses,
+		configFile,
+		readConfig: () => (existsSync(configFile) ? JSON.parse(readFileSync(configFile, "utf8")) : undefined),
+		writeConfig: (content: unknown) => writeFileSync(configFile, typeof content === "string" ? content : JSON.stringify(content)),
 		handlerNames: () => [...handlers.keys()],
 		onBus: (name: string, handler: (event: any) => void) => void events.on(name, handler),
 		fire: async (name: string, event: any = {}) => {

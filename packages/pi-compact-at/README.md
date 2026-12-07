@@ -18,12 +18,38 @@ console, the TUI works on its own.
 ```
 /compact-at 250k      compact when a run ends with the context at 250k or more
 /compact-at           show the limit and the current context size
-/compact-at off       remove the limit
+/compact-at off       no limit for this session (even if a default exists)
+/compact-at default   forget this session's choice and follow the default
+/compact-at global 250k   set the default for sessions without their own
+/compact-at global off    remove the default
+/compact-at global        show the default
 ```
 
 `250k`, `1.5m` and plain numbers are accepted; the minimum is 50k, because a
 compaction keeps a summary plus the recent tail and a smaller limit would
 compact every run.
+
+## The default limit
+
+So that forgetting to set a limit does not mean overshooting, a **default** can
+apply to every session that has no choice of its own. It lives in
+`~/.pi/agent/pi-compact-at.json` (or `$PI_COMPACT_AT_CONFIG`), outside Pi's own settings:
+
+```json
+{ "defaultLimit": 250000 }
+```
+
+`250k` as text is accepted too. Set it with `/compact-at global 250k` or by
+editing the file; there is no restart or `/reload`. Every running session reads
+the file when its run ends and when the console asks for its status, so an edit
+applies at each session's next run end and shows in the console at its next turn
+start or end. A model whose window is smaller than the default is unaffected
+(Pi's own threshold fires first). A session's own limit, or its `off`, beats the
+default; `/compact-at default` goes back to following it.
+
+A bad edit (invalid JSON, a limit under 50k) keeps the last good default and is
+reported once per problem. `/compact-at global` never overwrites a file it cannot
+parse.
 
 ## How it behaves
 
@@ -33,8 +59,9 @@ compact every run.
 - **Skipped:** when you aborted the run (Escape), when messages are queued (another
   run follows and checks again), and while Pi reports the size as unknown (right
   after a compaction, until the next response).
-- **Per session:** the limit is saved in the session (a custom entry), so it
-  survives `/reload` and resuming. A new session starts with none; a fork keeps it.
+- **Per session:** a session's own choice (a limit, `off`, or `default`) is saved in
+  the session (a custom entry), so it survives `/reload` and resuming. A new
+  session follows the default; a fork keeps its parent's choice.
 - **Setting it while idle:** if the context is already over the new limit, it
   compacts straight away.
 - **Announced:** one notice, "Compacting: context reached your 250k limit (262k)…".
@@ -47,11 +74,14 @@ compact every run.
 All on `pi.events`; no import needed.
 
 - `pi-compact-at:request:v1` with `schema_version: "pi-compact-at.extension-request.v1"`,
-  a `request_id`, and `operation`: `status`, or `set` with `limit` (tokens, or
-  `null` to remove) or `text` (as typed: `250k`, `off`). Answered on
-  `pi-compact-at:response:v1` with `ok` and `result: { limit, min }`, or `ok: false`
-  and `error`. It answers once the session's saved limit is known (after
-  `session_start`); before that there is no answer, so ask again.
-- `pi-compact-at:changed:v1` with `{ limit }`, whenever the limit changes.
+  a `request_id`, and `operation`: `status`, or `set` with `text` (anything the
+  command accepts: `250k`, `off`, `default`, `global 250k`) or `limit` (tokens, or
+  `null` for off). Answered on `pi-compact-at:response:v1` with `ok`, a `message`
+  for a person, and `result: { limit, source, min }` (`source`: `session`,
+  `default` or `none`), or `ok: false` and `error`. It answers once the session's
+  saved choice is known (after `session_start`); before that there is no answer,
+  so ask again.
+- `pi-compact-at:changed:v1` with `{ limit, source }`, whenever the limit in force
+  changes (including by an edit of the file, noticed at the next run end).
 - `pi-compact-at:triggered:v1` with `{ limit, tokens }`, emitted just before a
   limit-triggered compaction starts (Pi itself labels it a manual compaction).

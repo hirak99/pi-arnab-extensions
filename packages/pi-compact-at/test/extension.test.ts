@@ -131,7 +131,9 @@ test("the limit is kept in the session and restored from the latest entry; a new
 test("other extensions can read and set the limit over the event bus, and bad values are refused", async () => {
 	const h = harness();
 	await h.fire("session_start", { reason: "startup" });
-	assert.deepEqual(h.request("status"), { schema_version: "pi-compact-at.extension-response.v1", request_id: "r1", operation: "status", ok: true, result: { limit: null, min: 50_000 } });
+	const first = h.request("status");
+	assert.deepEqual({ ...first, message: undefined }, { schema_version: "pi-compact-at.extension-response.v1", request_id: "r1", operation: "status", ok: true, message: undefined, result: { limit: null, source: "none", min: 50_000 } });
+	assert.match(first.message, /^No compaction limit\./);
 	assert.equal(h.request("set", { limit: 250_000 }).result.limit, 250_000);
 	assert.deepEqual(h.saved, [{ type: "custom", customType: LIMIT_ENTRY, data: { limit: 250_000 } }]);
 	for (const bad of [5, 49_999, 1e12, "250k", undefined, NaN]) {
@@ -147,12 +149,12 @@ test("/compact-at shows, sets, removes and rejects", async () => {
 	const h = harness();
 	await h.fire("session_start", { reason: "startup" });
 	await h.command("");
-	assert.match(h.notices.at(-1)!.message, /^No compaction limit\. Use \/compact-at 250k \(minimum 50k\)/);
+	assert.match(h.notices.at(-1)!.message, /^No compaction limit\. Use \/compact-at 250k for this session, or \/compact-at global 250k/);
 	await h.command("250k");
 	assert.match(h.notices.at(-1)!.message, /^Will compact when a run ends with the context at 250k or more/);
 	h.state.tokens = 180_000;
 	await h.command("status");
-	assert.match(h.notices.at(-1)!.message, /^Compacts when a run ends with the context at 250k or more\. The context is now 180k\./);
+	assert.match(h.notices.at(-1)!.message, /^Compacts when a run ends with the context at 250k or more \(this session's limit\)\. The context is now 180k\./);
 	await h.command("1k");
 	assert.equal(h.notices.at(-1)!.level, "warning");
 	assert.match(h.notices.at(-1)!.message, /at least 50k/);
@@ -191,5 +193,5 @@ test("a person's text can be sent as typed, and every change is announced to oth
 	await h.command("off");
 	assert.equal(h.request("set", { text: "soon" }).ok, false);
 	assert.match(h.request("set", { text: "1k" }).error, /at least 50k/);
-	assert.deepEqual(changes, [{ limit: 250_000 }, { limit: null }], "from the event API and from the command; refused values announce nothing");
+	assert.deepEqual(changes, [{ limit: 250_000, source: "session" }, { limit: null, source: "none" }], "from the event API and from the command; refused values announce nothing");
 });
