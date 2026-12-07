@@ -13,6 +13,10 @@ extension. Its context popover shows "compacts at N", `/compact-at` works in
 its chat box, and its compaction notes say the limit was the reason. Without the
 console, the TUI works on its own.
 
+![The Team Console's context popover: "Compacts at 250,000 tokens (default, 70,000 tokens to go)"](docs/compact-at-popover.webp)
+
+*The Team Console's context popover. The dim tick on the context bar marks the limit.*
+
 ## Use
 
 ```
