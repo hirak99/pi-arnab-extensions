@@ -4,6 +4,10 @@ A local-first monorepo for Pi extensions managed by Arnab and the DevOps
 Agent. Some packages are original projects; others are heavily modified forks.
 Each package retains its own authorship, attribution, and license.
 
+![The Team Console: agents, chat with a review card, and the board](packages/pi-team-console/docs/desktop.webp)
+
+*The optional [Team Console](packages/pi-team-console): a web interface for a team of Pi agents. Invented agents and data.*
+
 ## Extensions
 
 Loaded by default:
