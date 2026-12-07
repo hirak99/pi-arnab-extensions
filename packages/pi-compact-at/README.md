@@ -44,10 +44,10 @@ apply to every session that has no choice of its own. It lives in
 ```
 
 `250k` as text is accepted too. Set it with `/compact-at global 250k` or by
-editing the file; there is no restart or `/reload`. Every running session reads
-the file when its run ends and when the console asks for its status, so an edit
-applies at each session's next run end and shows in the console at its next turn
-start or end. A model whose window is smaller than the default is unaffected
+editing the file; there is no restart or `/reload`. Every running session
+watches the file, so an edit is noticed within a moment, even by an idle
+session, and shown in the console at once. It is acted on at each session's
+next run end (nothing compacts because a file changed). A model whose window is smaller than the default is unaffected
 (Pi's own threshold fires first). A session's own limit, or its `off`, beats the
 default; `/compact-at default` goes back to following it.
 
@@ -86,6 +86,6 @@ All on `pi.events`; no import needed.
   saved choice is known (after `session_start`); before that there is no answer,
   so ask again.
 - `pi-compact-at:changed:v1` with `{ limit, source }`, whenever the limit in force
-  changes (including by an edit of the file, noticed at the next run end).
+  changes (including by an edit of the file, noticed within a moment).
 - `pi-compact-at:triggered:v1` with `{ limit, tokens }`, emitted just before a
   limit-triggered compaction starts (Pi itself labels it a manual compaction).

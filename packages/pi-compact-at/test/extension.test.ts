@@ -19,7 +19,7 @@ test("a run that ends at or over the limit starts one compaction, announced, wit
 
 test("it only acts when the run has settled, never mid-run", async () => {
 	const h = harness();
-	assert.deepEqual(h.handlerNames().sort(), ["agent_settled", "session_start"], "no agent_end/turn_end hook: compact() aborts a running turn");
+	assert.deepEqual(h.handlerNames().sort(), ["agent_settled", "session_shutdown", "session_start"], "no agent_end/turn_end hook: compact() aborts a running turn");
 });
 
 test("it stays out of the way of an aborted run, queued messages, a busy session and an unknown size", async () => {

@@ -6,6 +6,7 @@ import { configPath, readDefault, writeDefault } from "./config.ts";
 import { decide } from "./decide.ts";
 import { MIN_LIMIT, checkLimit, formatTokens, parseLimit } from "./limit.ts";
 import { CHANGED_CHANNEL, TRIGGERED_CHANNEL, registerLimitApi, type LimitSource, type LimitState, type Triggered } from "./status-api.ts";
+import { watchFile } from "./watch.ts";
 
 /** Session entry holding this session's choice; the latest one on the branch wins. */
 export const LIMIT_ENTRY = "pi-compact-at:limit";
@@ -53,6 +54,7 @@ export default function piCompactAt(pi: ExtensionAPI): void {
 	let awaitingResult = false;
 	let gaveUp = false;
 	let unsubscribeApi: (() => void) | undefined;
+	let stopWatching: (() => void) | undefined;
 
 	function reset(): void {
 		futile = 0;
@@ -179,7 +181,7 @@ export default function piCompactAt(pi: ExtensionAPI): void {
 			if (ctxRef && effective().limit !== null) evaluate(ctxRef, false);
 			return {
 				ok: true,
-				message: parsed.limit === null ? "Default limit removed. Running sessions drop it when their next run ends." : `Default limit set to ${formatTokens(parsed.limit)} for sessions without their own. Running sessions pick it up when their next run ends.`,
+				message: parsed.limit === null ? "Default limit removed. Running sessions drop it within a moment." : `Default limit set to ${formatTokens(parsed.limit)} for sessions without their own. Running sessions pick it up within a moment (they compact when their next run ends).`,
 			};
 		}
 		const parsed = parseLimit(words.join(" "));
@@ -198,6 +200,16 @@ export default function piCompactAt(pi: ExtensionAPI): void {
 		// Answering only once the saved limit is known: a reader that asks earlier gets no answer and asks again.
 		unsubscribeApi?.();
 		unsubscribeApi = registerLimitApi(pi, { status, apply });
+		// A session that is idle never ends a run or gets asked, so it would not learn of an edit to the
+		// default (by hand, or /compact-at global in another session) until its next turn. Watch the file:
+		// sync() announces a change, and the console and anything else listening update at once.
+		stopWatching?.();
+		stopWatching = watchFile(path, () => sync());
+	});
+
+	pi.on("session_shutdown", async () => {
+		stopWatching?.();
+		stopWatching = undefined;
 	});
 
 	pi.on("agent_settled", async (event, ctx) => {

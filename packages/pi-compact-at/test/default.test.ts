@@ -146,7 +146,7 @@ test("/compact-at global sets, shows and removes the default for sessions withou
 	assert.match(h.notices.at(-1)!.message, /^No default limit\. Use \/compact-at global 250k to set one/);
 
 	await h.command("global 250k");
-	assert.match(h.notices.at(-1)!.message, /^Default limit set to 250k for sessions without their own\. Running sessions pick it up when their next run ends\./);
+	assert.match(h.notices.at(-1)!.message, /^Default limit set to 250k for sessions without their own\. Running sessions pick it up within a moment \(they compact when their next run ends\)\./);
 	assert.deepEqual(h.readConfig(), { note: "keep me", defaultLimit: 250_000 });
 	assert.equal(statSync(h.configFile).mode & 0o777, 0o600);
 	assert.equal(h.request("status").result.source, "default");
