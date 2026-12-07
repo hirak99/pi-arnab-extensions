@@ -39,9 +39,14 @@ export function contextLines(agent) {
 	}
 	if (typeof agent.compactAt === "number") {
 		const tokens = agent.contextTokens;
-		const note = typeof tokens === "number" ? (tokens >= agent.compactAt ? "reached; compacts when the run ends" : `${fmtCount(agent.compactAt - tokens)} tokens to go`) : "";
+		const dist = typeof tokens === "number" ? (tokens >= agent.compactAt ? "reached; compacts when the run ends" : `${fmtCount(agent.compactAt - tokens)} tokens to go`) : "";
+		const note = [agent.compactAtDefault ? "default" : "", dist].filter(Boolean).join(", ");
 		lines.push({ main: `Compacts at ${fmtCount(agent.compactAt)} tokens${note ? ` (${note})` : ""}` });
-		lines.push({ sub: "Your limit, checked when a run ends. Change it with /compact-at." });
+		lines.push({
+			sub: agent.compactAtDefault
+				? "The default limit, checked when a run ends. Change it for every session with /compact-at global, or for this one with /compact-at 300k."
+				: "This session's limit, checked when a run ends. Change it with /compact-at; /compact-at default follows the default.",
+		});
 	} else if (agent.compactAt === null) {
 		lines.push({ sub: "No compaction limit. Set one with /compact-at 250k." });
 	}

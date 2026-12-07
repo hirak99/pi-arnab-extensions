@@ -5,7 +5,7 @@ export const COMMANDS = [
 	{ name: "/thinking", args: "[level]", help: "Show or set the thinking level" },
 	{ name: "/reload", args: "", help: "Reload extensions, skills, and context files" },
 	{ name: "/compact", args: "[instructions]", help: "Compact the conversation to free context (agent must be idle)" },
-	{ name: "/compact-at", args: "[250k|off]", help: "Show, set or remove the token limit that triggers compaction", needs: "compactAt" },
+	{ name: "/compact-at", args: "[250k|off|default|global 250k]", help: "Show or set the token limit that triggers compaction (this session, or the default with global)", needs: "compactAt" },
 	{ name: "/stop", args: "", help: "Interrupt the agent's current work" },
 	{ name: "/help", args: "", help: "List available commands" },
 ];

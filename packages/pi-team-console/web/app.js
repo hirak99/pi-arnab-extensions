@@ -62,7 +62,7 @@ function renderStatus() {
 			if (typeof a.contextPercent === "number") {
 				const p = Math.max(0, Math.min(100, Math.round(a.contextPercent)));
 				const at = limitTick(a);
-				const tick = at === null ? "" : `<b class="tick${p >= at ? " past" : ""}" style="left:${at}%" title="Compacts at ${esc(fmtCount(a.compactAt))} tokens"></b>`;
+				const tick = at === null ? "" : `<b class="tick${p >= at ? " past" : ""}" style="left:${at}%" title="Compacts at ${esc(fmtCount(a.compactAt))} tokens${a.compactAtDefault ? " (default)" : ""}"></b>`;
 				pills.push(`<span class="pill run${open ? " open" : ""}" ${attrs}>context <span class="bar"><i class="${p >= 90 ? "crit" : p >= 75 ? "hot" : ""}" style="width:${p}%"></i>${tick}</span> ${p}%</span>`);
 			} else pills.push(`<span class="pill run${open ? " open" : ""}" ${attrs}>context —</span>`);
 		}

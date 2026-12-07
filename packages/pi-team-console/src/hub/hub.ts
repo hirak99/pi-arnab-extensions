@@ -714,6 +714,7 @@ export class Hub {
 			...(Number.isSafeInteger(status?.contextTokens) && (status?.contextTokens as number) >= 0 ? { contextTokens: status?.contextTokens as number } : {}),
 			...(Number.isSafeInteger(status?.contextWindow) && (status?.contextWindow as number) > 0 ? { contextWindow: status?.contextWindow as number } : {}),
 			...(status?.compactAt === null || (Number.isSafeInteger(status?.compactAt) && (status?.compactAt as number) > 0) ? { compactAt: status?.compactAt as number | null } : {}),
+			...(status?.compactAtDefault === true && typeof status?.compactAt === "number" ? { compactAtDefault: true } : {}),
 			jobs: status?.jobs ?? 0,
 			watches: status?.watches ?? 0,
 			subagents: status?.subagents ?? 0,

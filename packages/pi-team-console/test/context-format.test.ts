@@ -58,3 +58,12 @@ test("the limit is drawn on the bar at its share of the window, and nowhere when
 	assert.equal(limitTick({ compactAt: 0, contextWindow: 1_000_000 }), null);
 	assert.equal(limitTick(undefined), null);
 });
+
+test("a limit that comes from the default says so, and says how to change the default and the session's own", () => {
+	const lines = text(contextLines({ contextTokens: 180_000, contextWindow: 1_000_000, compactAt: 250_000, compactAtDefault: true }));
+	assert.equal(lines[2], "Compacts at 250,000 tokens (default, 70,000 tokens to go)");
+	assert.match(String(lines[3]), /default limit.*\/compact-at global.*\/compact-at 300k/);
+	assert.equal(text(contextLines({ contextTokens: 300_000, contextWindow: 1_000_000, compactAt: 250_000, compactAtDefault: true }))[2], "Compacts at 250,000 tokens (default, reached; compacts when the run ends)");
+	assert.equal(text(contextLines({ contextWindow: 1_000_000, compactAt: 250_000, compactAtDefault: true }))[2], "Compacts at 250,000 tokens (default)");
+	assert.match(String(text(contextLines({ contextTokens: 1, contextWindow: 9, compactAt: 250_000 }))[3]), /This session's limit.*\/compact-at default/);
+});

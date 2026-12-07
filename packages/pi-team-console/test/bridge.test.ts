@@ -761,21 +761,25 @@ test("/compact starts compaction with optional instructions, refuses while worki
 });
 
 /** Stands in for pi-compact-at: answers status and set over the event bus like the real extension. */
-function fakeCompactAt(fake: { events: { on: (n: string, h: (e: any) => void) => unknown; emit: (n: string, e: any) => void } }, state: { limit: number | null; ready: boolean; readyAtAsk?: number }) {
+function fakeCompactAt(fake: { events: { on: (n: string, h: (e: any) => void) => unknown; emit: (n: string, e: any) => void } }, state: { limit: number | null; ready: boolean; readyAtAsk?: number; source?: "session" | "default" }) {
 	let asks = 0;
 	fake.events.on("pi-compact-at:request:v1", (event) => {
 		if (++asks >= (state.readyAtAsk ?? Infinity)) state.ready = true;
 		if (!state.ready) return; // the real one does not answer before its session has started
 		const reply = (body: Record<string, unknown>) =>
 			fake.events.emit("pi-compact-at:response:v1", { schema_version: "pi-compact-at.extension-response.v1", request_id: event.request_id, operation: event.operation, ...body });
+		const source = state.limit === null ? "none" : (state.source ?? "session");
+		let message = `fake status: ${state.limit}`; // the extension words the answers; the console shows them as they are
 		if (event.operation === "set") {
 			const wanted = String(event.text).toLowerCase();
 			const limit = wanted === "off" ? null : /^\d+k$/.test(wanted) ? Number.parseInt(wanted, 10) * 1000 : undefined;
 			if (limit === undefined || (limit !== null && limit < 50_000)) return reply({ ok: false, error: "The limit must be at least 50k tokens, or compaction would repeat every run." });
 			state.limit = limit;
-			fake.events.emit("pi-compact-at:changed:v1", { limit });
+			state.source = "session";
+			fake.events.emit("pi-compact-at:changed:v1", { limit, source: limit === null ? "none" : "session" });
+			message = `fake set: ${limit}`;
 		}
-		reply({ ok: true, result: { limit: state.limit, min: 50_000 } });
+		reply({ ok: true, message, result: { limit: state.limit, source: state.limit === null ? "none" : source, min: 50_000 } });
 	});
 }
 
@@ -828,7 +832,7 @@ test("without pi-compact-at there is no limit in the status, and /compact-at say
 	});
 });
 
-test("/compact-at shows, sets and removes the limit, and says why a value is refused", async () => {
+test("/compact-at passes what is typed to the extension and shows its answer as worded, or why a value was refused", async () => {
 	await withExtension(async ({ browser, fake, ctx }) => {
 		const state = { limit: null as number | null, ready: true };
 		fakeCompactAt(fake, state);
@@ -839,16 +843,34 @@ test("/compact-at shows, sets and removes the limit, and says why a value is ref
 			browser.send({ type: "send", agentKey: KEY, text });
 			await seen;
 		};
-		await run("/compact-at", /^No compaction limit\. Set one with \/compact-at 250k\./);
-		await run("/compact-at 250k", /^Will compact when a run ends with the context at 250k or more\./);
+		await run("/compact-at", /^fake status: null$/);
+		await run("/compact-at 250k", /^fake set: 250000$/);
 		assert.equal(state.limit, 250_000);
 		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => limitOf(m) === 250_000, "the status follows");
-		await run("/compact-at", /^Compacts when a run ends with the context at 250k or more\. The context is now 100/);
+		await run("/compact-at", /^fake status: 250000$/);
 		await run("/compact-at 1k", /^❌ The limit must be at least 50k/);
 		assert.equal(state.limit, 250_000, "a refused value changes nothing");
-		await run("/compact-at off", /^Compaction limit removed\./);
+		await run("/compact-at off", /^fake set: null$/);
 		assert.equal(state.limit, null);
 		assert.equal(fake.sent.length, 0, "no command reaches the model");
+	});
+});
+
+test("the limit's origin is reported: the default from the config file, or the session's own", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		const state = { limit: 250_000 as number | null, ready: true, source: "default" as "session" | "default" };
+		fakeCompactAt(fake, state);
+		await fake.fire("agent_start", {}, ctx);
+		const mine = (m: HubToBrowser): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.compactAt === 250_000 && agentOf(m)?.compactAtDefault === true;
+		await browser.waitFor(mine, "the default is marked as such");
+
+		// The session takes its own limit (same number): the mark goes, though the number does not change.
+		fake.events.emit("pi-compact-at:changed:v1", { limit: 250_000, source: "session" });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.compactAt === 250_000 && agentOf(m)?.compactAtDefault === undefined, "own limit, no mark");
+		fake.events.emit("pi-compact-at:changed:v1", { limit: 300_000, source: "default" });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.compactAt === 300_000 && agentOf(m)?.compactAtDefault === true, "default again");
+		fake.events.emit("pi-compact-at:changed:v1", { limit: null, source: "none" });
+		await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.compactAt === null && agentOf(m)?.compactAtDefault === undefined, "no limit: nothing to mark");
 	});
 });
 

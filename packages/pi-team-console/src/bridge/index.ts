@@ -91,7 +91,10 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	let compactAt: number | null | undefined;
 	/** The limit that is about to cause a compaction, so its start note can say why. */
 	let limitTrigger: { limit: number; tokens: number; at: number } | undefined;
-	const pendingCompactAt = new Map<string, (reply: { ok: boolean; result?: { limit?: unknown }; error?: string } | undefined) => void>();
+	/** True when the limit in force is the default from pi-compact-at's file, not this session's own. */
+	let compactAtDefault = false;
+	type CompactAtReply = { ok: boolean; message?: string; result?: { limit?: unknown; source?: unknown }; error?: string };
+	const pendingCompactAt = new Map<string, (reply: CompactAtReply | undefined) => void>();
 	let jobs = 0;
 	let watches = 0;
 	let jobItems: StatusItem[] = [];
@@ -155,6 +158,8 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 			...(contextTokens !== undefined ? { contextTokens } : {}),
 			...(contextWindow !== undefined ? { contextWindow } : {}),
 			...(compactAt !== undefined ? { compactAt } : {}),
+			// Sent as false too: the hub merges updates, so an omitted field would keep showing "default".
+			...(compactAt !== undefined ? { compactAtDefault: compactAt !== null && compactAtDefault } : {}),
 			jobs,
 			watches,
 			subagents: subagents.size,
@@ -220,7 +225,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	}
 
 	/** Asks pi-compact-at; undefined when it is not loaded (or not ready), which is normal. */
-	function askCompactAt(operation: "status" | "set", extra: Record<string, unknown> = {}): Promise<{ ok: boolean; result?: { limit?: unknown }; error?: string } | undefined> {
+	function askCompactAt(operation: "status" | "set", extra: Record<string, unknown> = {}): Promise<CompactAtReply | undefined> {
 		const requestId = randomUUID();
 		return new Promise((resolveAsk) => {
 			const timer = setTimeout(() => {
@@ -243,11 +248,14 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		});
 	}
 
-	/** Takes a limit from the extension: a sane token count, or null for none. True when it changed. */
-	function takeCompactAt(limit: unknown): boolean {
+	/** Takes the limit in force from the extension: a sane token count, or null for none, and where it came from. True when it changed. */
+	function takeCompactAt(limit: unknown, source?: unknown): boolean {
 		const next = limit === null ? null : typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
-		if (next === undefined || next === compactAt) return false;
+		if (next === undefined) return false;
+		const fromDefault = next !== null && source === "default";
+		if (next === compactAt && fromDefault === compactAtDefault) return false;
 		compactAt = next;
+		compactAtDefault = fromDefault;
 		return true;
 	}
 
@@ -263,7 +271,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		]);
 		if (myEpoch !== epoch || !enabled) return false;
 		let changed = tasksChanged;
-		if (limitReply?.ok && takeCompactAt(limitReply.result?.limit)) changed = true;
+		if (limitReply?.ok && takeCompactAt(limitReply.result?.limit, limitReply.result?.source)) changed = true;
 		if (jobList) {
 			const running = jobList.filter((task) => task.status === "running");
 			const items = running.slice(0, STATUS_ITEMS_MAX).map((task) => ({ name: clip(task.name) || "(unnamed job)" }));
@@ -323,12 +331,17 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		responseUnsubscribers.push(
 			pi.events.on(COMPACT_RESPONSE_CHANNEL, (event: AnyCtx) => {
 				if (event?.schema_version !== COMPACT_RESPONSE_SCHEMA) return;
-				pendingCompactAt.get(event?.request_id)?.({ ok: event?.ok === true, result: event?.result, error: typeof event?.error === "string" ? event.error : undefined });
+				pendingCompactAt.get(event?.request_id)?.({
+					ok: event?.ok === true,
+					result: event?.result,
+					...(typeof event?.message === "string" ? { message: event.message } : {}),
+					...(typeof event?.error === "string" ? { error: event.error } : {}),
+				});
 			}),
 		);
 		responseUnsubscribers.push(
 			pi.events.on(COMPACT_CHANGED_CHANNEL, (event: AnyCtx) => {
-				if (takeCompactAt(event?.limit)) pushStatus();
+				if (takeCompactAt(event?.limit, event?.source)) pushStatus();
 			}),
 		);
 		responseUnsubscribers.push(
@@ -498,27 +511,17 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 
 	const compactAtCommand: ControlCommand = {
 		name: "compact-at",
-		usage: "/compact-at [250k|off]",
-		description: "Show, set (e.g. 250k) or remove the token limit at which the conversation is compacted",
+		usage: "/compact-at [250k|off|default|global 250k]",
+		description: "Show or set the token limit at which the conversation is compacted: for this session, or (global) as the default for sessions without their own",
 		run: async (args) => {
 			const text = args.trim();
 			const missing = "ℹ️ The pi-compact-at extension is not loaded in this agent, so there is no compaction limit. Add it to the extensions list and /reload.";
 			const reply = await askCompactAt(text === "" ? "status" : "set", text === "" ? {} : { text });
 			if (!reply) return missing;
 			if (!reply.ok) return `❌ ${(reply.error ?? "Could not set the limit").slice(0, 300)}`;
-			const known = takeCompactAt(reply.result?.limit);
-			if (known) pushStatus();
-			const limit = compactAt;
-			if (text !== "") return limit === null || limit === undefined ? "Compaction limit removed." : `Will compact when a run ends with the context at ${formatLimit(limit)} or more.`;
-			if (limit === null || limit === undefined) return "No compaction limit. Set one with /compact-at 250k.";
-			let now = "";
-			try {
-				const used = ctxRef?.getContextUsage?.()?.tokens;
-				if (typeof used === "number") now = ` The context is now ${formatLimit(used)}.`;
-			} catch {
-				// Best effort.
-			}
-			return `Compacts when a run ends with the context at ${formatLimit(limit)} or more.${now}`;
+			if (takeCompactAt(reply.result?.limit, reply.result?.source)) pushStatus();
+			// The extension words the answer, so the TUI and the console say the same thing.
+			return (reply.message ?? "Done.").slice(0, 600);
 		},
 	};
 

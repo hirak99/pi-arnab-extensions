@@ -230,6 +230,8 @@ export interface AgentStatus {
 	contextWindow?: number | null;
 	/** pi-compact-at's limit in tokens; null when that extension is loaded with no limit set; absent when it is not loaded. */
 	compactAt?: number | null;
+	/** True when compactAt is pi-compact-at's default (its config file), not the session's own limit. */
+	compactAtDefault?: boolean;
 	jobs?: number;
 	watches?: number;
 	subagents?: number;
@@ -263,6 +265,7 @@ export interface AgentSummary {
 	contextWindow?: number;
 	/** See AgentStatus.compactAt. */
 	compactAt?: number | null;
+	compactAtDefault?: boolean;
 	jobs: number;
 	watches: number;
 	subagents: number;

@@ -1291,6 +1291,23 @@ test("the compaction limit from a bridge reaches browsers only as a positive who
 	}
 });
 
+test("the 'limit is the default' mark reaches browsers only as true, and only with a limit", async () => {
+	const fx = await fixture();
+	try {
+		const arnab = await openBrowser(fx, (await login(fx, "arnab")).cookie ?? "");
+		const bridge = await openBridge(fx, KEY, { busy: false, compactAt: 250_000, compactAtDefault: true });
+		await arnab.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.compactAtDefault === true);
+		for (const bad of [{ compactAt: 250_000, compactAtDefault: "yes" }, { compactAt: 250_000, compactAtDefault: 1 }, { compactAt: null, compactAtDefault: true }]) {
+			bridge.send({ type: "status", status: { busy: true, ...bad } } as unknown as BridgeToHub); // deliberately malformed
+			await arnab.next((m) => agentsMsg(m) && agentOf(m)?.state === "busy" && agentOf(m)?.compactAtDefault === undefined, JSON.stringify(bad));
+			bridge.send({ type: "status", status: { busy: false, compactAt: 250_000, compactAtDefault: true } } satisfies BridgeToHub);
+			await arnab.next((m) => agentsMsg(m) && agentOf(m)?.compactAtDefault === true, "recovers");
+		}
+	} finally {
+		await fx.cleanup();
+	}
+});
+
 test("windows of history: around a message, and the messages after a sequence number", async () => {
 	const fx = await fixture();
 	try {

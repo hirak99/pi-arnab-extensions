@@ -222,9 +222,13 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   limit, or was requested manually.
 - **Compaction limit** (optional [`pi-compact-at`](../pi-compact-at)): when that
   extension is loaded in an agent, the context popover shows "Compacts at 250,000
-  tokens (70,000 to go)" and `/compact-at 250k` (or `off`) sets or removes the
-  limit from the chat box. The console only talks to it over `pi.events`, so
-  agents without it show nothing and `/compact-at` is not offered for them.
+  tokens (70,000 to go)", marked "default" when it comes from the default in
+  `pi-compact-at.json`, and the context bar carries a dimmed tick at the limit.
+  `/compact-at 250k`, `off`, `default` and `global 250k` work from the chat box
+  and answer in the extension's own words, as in the terminal. The display
+  follows a hand edit of the file at the agent's next turn start or end. The
+  console only talks to the extension over `pi.events`, so agents without it
+  show nothing and `/compact-at` is not offered for them.
 - **Status bar**: idle/busy and current tool, running jobs, watchers and
   subagents, model and thinking level, context usage. Tapping the jobs,
   watchers or subagents pill opens a list of what is running (name, how long,
@@ -384,7 +388,7 @@ Cleared tab for 24 hours. Nobody is required to clear anything.
 Handled by the bridge and never sent to the model: `/model [list [filter]|<name>]`,
 `/thinking [level]`, `/reload` (queued while busy), `/compact [instructions]`
 (refused while the agent is working, because Pi's compaction would interrupt the
-turn), `/compact-at [250k|off]` (only for agents with `pi-compact-at`), `/stop` (also cancels a running compaction), `/help`. An unknown
+turn), `/compact-at [250k|off|default|global 250k]` (only for agents with `pi-compact-at`), `/stop` (also cancels a running compaction), `/help`. An unknown
 `/command` is rejected. Paths such as `/home/me/x` and messages with a leading
 space are ordinary text. Discord keeps its `!` commands.
 
