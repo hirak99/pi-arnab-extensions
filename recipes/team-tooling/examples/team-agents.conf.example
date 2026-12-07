@@ -1,0 +1,13 @@
+# team-agents.conf — one agent per line:
+#   name|full-pi-session-id|absolute-working-directory|tmux-session-name
+#
+# The 4th field is the tmux SESSION name. Agents may share one session (e.g.
+# "agents"); each agent gets its own tmux WINDOW named after the agent. Use
+# each agent's full Pi session ID from its team registration.
+#
+# Default location: ${XDG_CONFIG_HOME:-$HOME/.config}/team-agents/team-agents.conf
+# (override with TEAM_AGENT_CONFIG). Keep the real file mode 600.
+
+coder-1|00000000-0000-0000-0000-000000000001|/home/alice/agents/coder-1|agents
+coder-2|00000000-0000-0000-0000-000000000002|/home/alice/agents/coder-2|agents
+reviewer-1|00000000-0000-0000-0000-000000000003|/home/alice/agents/reviewer-1|agents

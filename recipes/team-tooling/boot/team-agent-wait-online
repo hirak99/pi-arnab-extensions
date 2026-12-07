@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Wait for network connectivity before starting boot agents: first
+# NetworkManager (skipped with a clear message when nm-online is absent), then
+# a bounded external HTTPS probe.
+set -euo pipefail
+
+nm_online_bin="${NM_ONLINE_BIN:-nm-online}"
+curl_bin="${CURL_BIN:-curl}"
+wait_seconds="${TEAM_AGENT_NETWORK_WAIT_SECONDS:-120}"
+probe_url="${TEAM_AGENT_NETWORK_PROBE_URL:-https://www.gstatic.com/generate_204}"
+
+[[ "$wait_seconds" =~ ^[1-9][0-9]*$ ]] || {
+    echo "team-agent: network wait must be a positive integer" >&2
+    exit 2
+}
+
+if command -v "$nm_online_bin" >/dev/null 2>&1; then
+    printf 'team-agent: waiting up to %s seconds for NetworkManager connectivity\n' "$wait_seconds"
+    "$nm_online_bin" -q -t "$wait_seconds"
+    printf 'team-agent: NetworkManager is connected; verifying external HTTPS\n'
+else
+    printf 'team-agent: %s not found; skipping the NetworkManager wait\n' "$nm_online_bin" >&2
+fi
+
+"$curl_bin" \
+    --fail \
+    --silent \
+    --show-error \
+    --connect-timeout 5 \
+    --max-time 10 \
+    --retry 20 \
+    --retry-delay 5 \
+    --retry-all-errors \
+    --retry-max-time "$wait_seconds" \
+    --output /dev/null \
+    "$probe_url"
+printf 'team-agent: external HTTPS is ready\n'

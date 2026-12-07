@@ -1,0 +1,317 @@
+#!/usr/bin/env bash
+# Inspect or start registered Pi team agents without relying on tmux names.
+#
+# Configuration defaults to ${XDG_CONFIG_HOME:-$HOME/.config}/team-agents/team-agents.conf
+# (override with TEAM_AGENT_CONFIG). Locks and bootstrap state live under
+# ${XDG_STATE_HOME:-$HOME/.local/state}/team-agents (override with TEAM_AGENT_RUN_DIR
+# and TEAM_AGENT_BOOTSTRAP_DIR).
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+config="${TEAM_AGENT_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/team-agents/team-agents.conf}"
+status_helper="${TEAM_AGENT_STATUS_HELPER:-$root/bin/team-agent-status.mjs}"
+lock_launcher="${TEAM_AGENT_LOCK_LAUNCHER:-$root/bin/pi-session-lock}"
+run_dir="${TEAM_AGENT_RUN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/team-agents}"
+node_bin="${NODE_BIN:-node}"
+tmux_bin="${TMUX_BIN:-tmux}"
+start_wait="${TEAM_AGENT_START_WAIT_SECONDS:-20}"
+bootstrap_wait="${TEAM_AGENT_BOOTSTRAP_WAIT_SECONDS:-120}"
+bootstrap_root="${TEAM_AGENT_BOOTSTRAP_DIR:-$run_dir/bootstrap}"
+
+usage() {
+    cat <<'EOF'
+Usage:
+  team-agent list
+  team-agent status <agent>
+  team-agent require-running <agent>
+  team-agent start <agent>
+  team-agent start-all
+  team-agent stop <agent>      (graceful Pi exit only; pane and jobs are kept)
+  team-agent clone <source> <target> [--model provider/id] [--thinking LEVEL]
+                   [--worktree] [--dir PATH] [--no-start] [--dry-run]
+  team-agent delete <agent>      (reversible; agent must be stopped)
+  team-agent undelete <agent>
+  team-agent purge <agent> [--yes] [--discard-work] [--no-salvage]
+                   [--salvage-limit-mb N] [--archive-sessions]   (dry run without --yes)
+
+Exit 3 means state is uncertain and no launch was attempted.
+EOF
+}
+
+fail() {
+    echo "team-agent: $*" >&2
+    exit 2
+}
+
+load_agent() {
+    local wanted="$1" line name session_id cwd tmux_session extra
+    AGENT_NAME=""
+    AGENT_SESSION_ID=""
+    AGENT_CWD=""
+    AGENT_TMUX_SESSION=""
+    [[ -f "$config" ]] || fail "configuration not found: $config"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        IFS='|' read -r name session_id cwd tmux_session extra <<<"$line"
+        [[ -z "${extra:-}" ]] || fail "invalid configuration line for $name"
+        [[ "$name" == "$wanted" ]] || continue
+        [[ "$session_id" =~ ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$ ]] || fail "invalid session ID for $name"
+        [[ "$cwd" == /* ]] || fail "working directory must be absolute for $name"
+        [[ "$tmux_session" =~ ^[A-Za-z0-9._-]+$ ]] || fail "invalid tmux session name for $name"
+        AGENT_NAME="$name"
+        AGENT_SESSION_ID="$session_id"
+        AGENT_CWD="$cwd"
+        AGENT_TMUX_SESSION="$tmux_session"
+        return 0
+    done <"$config"
+    fail "unknown agent: $wanted"
+}
+
+agent_status() {
+    local session_id="$1" cwd="$2" output
+    if ! output="$("$node_bin" --experimental-strip-types --no-warnings "$status_helper" "$session_id" "$cwd" 2>&1)"; then
+        printf 'unknown|status helper failed: %s\n' "$output"
+        return 0
+    fi
+    [[ "$output" == running\|* || "$output" == stopped\|* || "$output" == unknown\|* ]] || {
+        printf 'unknown|invalid status helper response: %s\n' "$output"
+        return 0
+    }
+    printf '%s\n' "$output"
+}
+
+print_agent_status() {
+    local name="$1" result state reason
+    load_agent "$name"
+    result="$(agent_status "$AGENT_SESSION_ID" "$AGENT_CWD")"
+    IFS='|' read -r state reason <<<"$result"
+    printf '%s|%s|%s\n' "$name" "$state" "$reason"
+    [[ "$state" != unknown ]]
+}
+
+require_running() {
+    local name="$1" result state reason
+    load_agent "$name"
+    result="$(agent_status "$AGENT_SESSION_ID" "$AGENT_CWD")"
+    IFS='|' read -r state reason <<<"$result"
+    printf '%s|%s|%s\n' "$name" "$state" "$reason"
+    [[ "$state" == running ]]
+}
+
+list_agents() {
+    local line name
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        IFS='|' read -r name _ <<<"$line"
+        print_agent_status "$name" || true
+    done <"$config"
+}
+
+agent_transport() {
+    local session_id="$1" cwd="$2" output
+    if ! output="$("$node_bin" --experimental-strip-types --no-warnings "$status_helper" "$session_id" "$cwd" --transport 2>&1)"; then
+        printf 'none|transport helper failed: %s\n' "$output"
+        return 0
+    fi
+    [[ "$output" == tmux\|* || "$output" == none\|* ]] || {
+        printf 'none|invalid transport helper response: %s\n' "$output"
+        return 0
+    }
+    printf '%s\n' "$output"
+}
+
+# Gracefully end an agent's Pi session. Never signals a process, never kills the
+# pane, and never touches the agent's background jobs, services, session files,
+# registration, worktrees or branches. Fail-closed on any ambiguous state.
+stop_agent() {
+    local name="$1" result state reason transport kind pane socket
+    local exit_wait="${TEAM_AGENT_STOP_EXIT_WAIT_SECONDS:-5}"
+    local interrupt_wait="${TEAM_AGENT_STOP_INTERRUPT_WAIT_SECONDS:-8}"
+    load_agent "$name"
+
+    result="$(agent_status "$AGENT_SESSION_ID" "$AGENT_CWD")"
+    IFS='|' read -r state reason <<<"$result"
+    case "$state" in
+        stopped)
+            printf '%s|already-stopped|%s\n' "$AGENT_NAME" "$reason"
+            return 0
+            ;;
+        unknown)
+            printf '%s|unknown|%s\n' "$AGENT_NAME" "$reason" >&2
+            return 3
+            ;;
+    esac
+
+    transport="$(agent_transport "$AGENT_SESSION_ID" "$AGENT_CWD")"
+    IFS='|' read -r kind pane socket _extra <<<"$transport"
+    if [[ "$kind" != tmux ]]; then
+        printf '%s|unknown|cannot stop gracefully: %s\n' "$AGENT_NAME" "$transport" >&2
+        return 3
+    fi
+    local -a tmux=("$tmux_bin")
+    [[ -z "$socket" ]] || tmux+=(-S "$socket")
+
+    if ! "${tmux[@]}" display-message -p -t "$pane" '#{pane_id}' >/dev/null 2>&1; then
+        printf '%s|unknown|registered pane is not reachable: %s\n' "$AGENT_NAME" "$pane" >&2
+        return 3
+    fi
+
+    wait_for_stop() {
+        local deadline=$((SECONDS + $1)) check_state check_reason
+        while true; do
+            result="$(agent_status "$AGENT_SESSION_ID" "$AGENT_CWD")"
+            IFS='|' read -r check_state check_reason <<<"$result"
+            [[ "$check_state" != stopped ]] || return 0
+            (( SECONDS < deadline )) || return 1
+            sleep 1
+        done
+    }
+
+    # /quit first (lets Pi save and quit); then Ctrl+C / Ctrl+D, which is what
+    # works when /quit is not enough. No SIGTERM/SIGKILL on any path.
+    # Note: /exit is not a Pi command; it is typed into the session as text.
+    "${tmux[@]}" send-keys -t "$pane" '/quit' Enter
+    if ! wait_for_stop "$exit_wait"; then
+        "${tmux[@]}" send-keys -t "$pane" C-c
+        sleep 1
+        "${tmux[@]}" send-keys -t "$pane" C-d
+        wait_for_stop "$interrupt_wait" || {
+            printf '%s|stop-failed|agent is still running after a graceful exit; no signal was sent (use the pane or ask for a kill)\n' "$AGENT_NAME" >&2
+            return 4
+        }
+    fi
+    printf '%s|stopped|Pi exited; pane, session files and background jobs are untouched\n' "$AGENT_NAME"
+}
+
+start_agent() {
+    local wanted="$1" result state reason launch_command wait_result wait_state wait_reason
+    local bootstrap_dir="" bootstrap_launch=0 wait_seconds="$start_wait"
+    load_agent "$wanted"
+    mkdir -p "$run_dir"
+
+    # Serialize launch decisions. FD 9 is explicitly closed for tmux below.
+    exec 9>"$run_dir/team-agent-${AGENT_SESSION_ID}.launch.lock"
+    flock -x 9
+
+    result="$(agent_status "$AGENT_SESSION_ID" "$AGENT_CWD")"
+    IFS='|' read -r state reason <<<"$result"
+
+    # A freshly cloned agent has no team registration until its first launch
+    # registers it. Only that exact state, with pending bootstrap files, may
+    # launch; any other unknown state stays blocked.
+    if [[ -n "$bootstrap_root" && -d "$bootstrap_root/$AGENT_NAME" ]]; then
+        bootstrap_dir="$bootstrap_root/$AGENT_NAME"
+        case "$state" in
+            running | stopped)
+                rm -rf -- "$bootstrap_dir"
+                bootstrap_dir=""
+                ;;
+            unknown)
+                if [[ "$reason" == "no matching team registration exists" ]]; then
+                    bootstrap_launch=1
+                    state=stopped
+                    wait_seconds="$bootstrap_wait"
+                fi
+                ;;
+        esac
+    fi
+
+    case "$state" in
+        running)
+            printf '%s|already-running|%s\n' "$AGENT_NAME" "$reason"
+            return 0
+            ;;
+        unknown)
+            printf '%s|unknown|%s\n' "$AGENT_NAME" "$reason" >&2
+            return 3
+            ;;
+        stopped)
+            [[ -d "$AGENT_CWD" ]] || {
+                printf '%s|unknown|working directory does not exist\n' "$AGENT_NAME" >&2
+                return 3
+            }
+            ;;
+    esac
+
+    printf -v launch_command '%q %q %q' "$lock_launcher" "$AGENT_SESSION_ID" "$AGENT_CWD"
+    if (( bootstrap_launch )); then
+        printf -v launch_command '%s --bootstrap %q' "$launch_command" "$bootstrap_dir"
+    fi
+    if "$tmux_bin" has-session -t "$AGENT_TMUX_SESSION" 2>/dev/null; then
+        if "$tmux_bin" list-windows -t "$AGENT_TMUX_SESSION" -F '#{window_name}' 2>/dev/null | grep -Fxq "$AGENT_NAME"; then
+            printf '%s|unknown|tmux window already exists but the agent is not live\n' "$AGENT_NAME" >&2
+            return 3
+        fi
+        if ! "$tmux_bin" new-window -d -t "$AGENT_TMUX_SESSION:" -n "$AGENT_NAME" -c "$AGENT_CWD" "$launch_command" 9>&-; then
+            printf '%s|launch-failed|tmux rejected the new window\n' "$AGENT_NAME" >&2
+            return 1
+        fi
+    elif ! "$tmux_bin" new-session -d -s "$AGENT_TMUX_SESSION" -n "$AGENT_NAME" -c "$AGENT_CWD" "$launch_command" 9>&-; then
+        printf '%s|launch-failed|tmux rejected the new session\n' "$AGENT_NAME" >&2
+        return 1
+    fi
+
+    if (( wait_seconds == 0 )); then
+        printf '%s|start-requested|offline or no-wait mode; status not rechecked\n' "$AGENT_NAME"
+        return 0
+    fi
+
+    local deadline=$((SECONDS + wait_seconds))
+    while (( SECONDS < deadline )); do
+        sleep 1
+        wait_result="$(agent_status "$AGENT_SESSION_ID" "$AGENT_CWD")"
+        IFS='|' read -r wait_state wait_reason <<<"$wait_result"
+        if [[ "$wait_state" == running ]]; then
+            [[ -z "$bootstrap_dir" ]] || rm -rf -- "$bootstrap_dir"
+            printf '%s|running|%s\n' "$AGENT_NAME" "$wait_reason"
+            return 0
+        fi
+    done
+    printf '%s|start-unverified|agent did not become live within %s seconds\n' "$AGENT_NAME" "$wait_seconds" >&2
+    return 4
+}
+
+command="${1:-}"
+case "$command" in
+    list)
+        [[ $# -eq 1 ]] || { usage >&2; exit 2; }
+        list_agents
+        ;;
+    status)
+        [[ $# -eq 2 ]] || { usage >&2; exit 2; }
+        print_agent_status "$2"
+        ;;
+    require-running)
+        [[ $# -eq 2 ]] || { usage >&2; exit 2; }
+        require_running "$2"
+        ;;
+    start)
+        [[ $# -eq 2 ]] || { usage >&2; exit 2; }
+        start_agent "$2"
+        ;;
+    start-all)
+        [[ $# -eq 1 ]] || { usage >&2; exit 2; }
+        failures=0
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            [[ -z "$line" || "$line" == \#* ]] && continue
+            IFS='|' read -r name _ <<<"$line"
+            start_agent "$name" || failures=$((failures + 1))
+        done <"$config"
+        (( failures == 0 ))
+        ;;
+    stop)
+        [[ $# -eq 2 ]] || { usage >&2; exit 2; }
+        stop_agent "$2"
+        ;;
+    clone|delete|undelete|purge)
+        export TEAM_AGENT_CONFIG="$config" TEAM_AGENT_BIN="${TEAM_AGENT_BIN:-$root/bin/team-agent}"
+        exec python3 "${TEAM_AGENT_LIFECYCLE:-$root/bin/team_agent_lifecycle.py}" "$@"
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac

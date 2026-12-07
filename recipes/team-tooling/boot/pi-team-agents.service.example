@@ -1,0 +1,37 @@
+# Example systemd USER unit: start registered team agents in tmux at boot.
+#
+# Install (per user):
+#   mkdir -p ~/.config/systemd/user
+#   cp pi-team-agents.service.example ~/.config/systemd/user/pi-team-agents.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable pi-team-agents.service
+# User services at boot also need:  loginctl enable-linger $USER
+#
+# Adjust TEAM_TOOLING_DIR to where this recipe's scripts live, and replace
+# <AGENT NAMES> with the agents that should start at boot (or point
+# TEAM_AGENT_CONFIG at your config and drive the list differently).
+
+[Unit]
+Description=Resume registered Pi team agents in tmux
+ConditionPathExists=%h/.config/team-agents/team-agents.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=%h
+Environment=HOME=%h
+Environment=SHELL=/bin/bash
+Environment=LANG=C.UTF-8
+Environment=COLORTERM=truecolor
+# Adjust: directory where you installed this recipe.
+Environment=TEAM_TOOLING_DIR=%h/team-tooling
+ExecStartPre=%h/team-tooling/boot/team-agent-wait-online
+ExecStart=/bin/bash -c 'ta="$$TEAM_TOOLING_DIR/bin/team-agent"; fail=0; for agent in <AGENT NAMES>; do "$$ta" start "$$agent" || fail=1; done; sleep 60; for agent in <AGENT NAMES>; do "$$ta" require-running "$$agent" || fail=1; done; exit "$$fail"'
+TimeoutStartSec=360
+KillMode=process
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pi-team-agents
+
+[Install]
+WantedBy=default.target

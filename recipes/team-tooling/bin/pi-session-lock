@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Run one Pi session while holding its identity lock for the process lifetime.
+# Pi is taken from PATH (override with PI_BIN); locks live under
+# ${XDG_STATE_HOME:-$HOME/.local/state}/team-agents (override TEAM_AGENT_RUN_DIR).
+set -euo pipefail
+
+if [[ $# -ne 2 && $# -ne 4 ]]; then
+    echo "Usage: pi-session-lock <session-id> <cwd> [--bootstrap <dir>]" >&2
+    exit 2
+fi
+
+session_id="$1"
+cwd="$2"
+bootstrap=""
+if [[ $# -eq 4 ]]; then
+    [[ "$3" == "--bootstrap" && -d "$4" ]] || { echo "Invalid bootstrap argument" >&2; exit 2; }
+    bootstrap="$4"
+fi
+if [[ ! "$session_id" =~ ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$ ]]; then
+    echo "Invalid Pi session ID" >&2
+    exit 2
+fi
+
+run_dir="${TEAM_AGENT_RUN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/team-agents}"
+mkdir -p "$run_dir"
+lock="$run_dir/pi-session-${session_id}.lock"
+
+exec 9>"$lock"
+if ! flock -n 9; then
+    echo "Pi session is already running: $session_id" >&2
+    exit 75
+fi
+
+cd "$cwd"
+pi_bin="${PI_BIN:-pi}"
+
+# Keep FD 9 open across exec so the lock remains held until Pi exits.
+if [[ -z "$bootstrap" ]]; then
+    exec "$pi_bin" --session "$session_id"
+fi
+
+# First launch of a cloned agent: create the session with the chosen ID, model
+# and thinking level, and send the registration prompt. --session-id opens the
+# session if a previous first launch already created it.
+args=(--session-id "$session_id")
+[[ -s "$bootstrap/provider" ]] && args+=(--provider "$(<"$bootstrap/provider")")
+[[ -s "$bootstrap/model" ]] && args+=(--model "$(<"$bootstrap/model")")
+[[ -s "$bootstrap/thinking" ]] && args+=(--thinking "$(<"$bootstrap/thinking")")
+[[ -s "$bootstrap/prompt.txt" ]] && args+=(-- "$(<"$bootstrap/prompt.txt")")
+exec "$pi_bin" "${args[@]}"
