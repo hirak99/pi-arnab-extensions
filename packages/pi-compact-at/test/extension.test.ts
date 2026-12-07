@@ -117,7 +117,9 @@ test("the limit is kept in the session and restored from the latest entry; a new
 	await h.settle(300_000);
 	assert.equal(h.compactions.length, 1);
 
-	assert.equal(harness({ entries: [entry(250_000), entry(null)] }).request("status").result.limit, null, "off is remembered too");
+	const off = harness({ entries: [entry(250_000), entry(null)] });
+	await off.fire("session_start", { reason: "startup" });
+	assert.equal(off.request("status").result.limit, null, "off is remembered too");
 	const fresh = harness();
 	await fresh.fire("session_start", { reason: "new" });
 	assert.equal(fresh.request("status").result.limit, null);
@@ -143,6 +145,7 @@ test("other extensions can read and set the limit over the event bus, and bad va
 
 test("/compact-at shows, sets, removes and rejects", async () => {
 	const h = harness();
+	await h.fire("session_start", { reason: "startup" });
 	await h.command("");
 	assert.match(h.notices.at(-1)!.message, /^No compaction limit\. Use \/compact-at 250k \(minimum 50k\)/);
 	await h.command("250k");
@@ -166,4 +169,27 @@ test("one stubborn compaction does not count against a later, healthy stretch", 
 	for (const size of [260_000, null, 255_000, null, 120_000, 260_000, null, 255_000]) await h.settle(size);
 	assert.equal(h.compactions.length, 4, "two over-limit results apart are not two in a row");
 	assert.equal(h.notices.filter((n) => n.level === "warning").length, 0);
+});
+
+test("the event API answers only once the saved limit is known, exactly once, also after a restart of the session", async () => {
+	const h = harness({ entries: [entry(300_000)] });
+	assert.equal(h.request("status"), undefined, "before session_start a reader gets no answer and asks again");
+	await h.fire("session_start", { reason: "startup" });
+	await h.fire("session_start", { reason: "resume" });
+	h.responses.length = 0;
+	h.request("status");
+	assert.equal(h.responses.length, 1, "one answer, not one per session_start");
+	assert.equal(h.responses[0].result.limit, 300_000);
+});
+
+test("a person's text can be sent as typed, and every change is announced to other extensions", async () => {
+	const h = harness();
+	await h.fire("session_start", { reason: "startup" });
+	const changes: unknown[] = [];
+	h.onBus("pi-compact-at:changed:v1", (event) => changes.push(event));
+	assert.equal(h.request("set", { text: "250K" }).result.limit, 250_000);
+	await h.command("off");
+	assert.equal(h.request("set", { text: "soon" }).ok, false);
+	assert.match(h.request("set", { text: "1k" }).error, /at least 50k/);
+	assert.deepEqual(changes, [{ limit: 250_000 }, { limit: null }], "from the event API and from the command; refused values announce nothing");
 });

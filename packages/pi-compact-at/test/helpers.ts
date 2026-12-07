@@ -18,7 +18,7 @@ export function harness(opts: { entries?: unknown[] } = {}) {
 	const events = {
 		on(name: string, handler: (event: any) => void) {
 			busHandlers.set(name, [...(busHandlers.get(name) ?? []), handler]);
-			return () => undefined;
+			return () => void busHandlers.set(name, (busHandlers.get(name) ?? []).filter((existing) => existing !== handler));
 		},
 		emit(name: string, event: any) {
 			for (const handler of busHandlers.get(name) ?? []) handler(event);
@@ -59,6 +59,7 @@ export function harness(opts: { entries?: unknown[] } = {}) {
 		triggers,
 		responses,
 		handlerNames: () => [...handlers.keys()],
+		onBus: (name: string, handler: (event: any) => void) => void events.on(name, handler),
 		fire: async (name: string, event: any = {}) => {
 			for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
 		},

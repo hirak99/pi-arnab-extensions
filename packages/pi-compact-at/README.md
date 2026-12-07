@@ -9,8 +9,8 @@ It registers no tools and adds nothing to the system prompt or the messages the
 model sees, so loading it costs no context. It does nothing until you set a limit.
 
 Works with the [Team Console](../pi-team-console): the console knows about this
-extension. Its context popover shows "compacts at N", you can set or remove the
-limit there, and its compaction notes say the limit was the reason. Without the
+extension. Its context popover shows "compacts at N", `/compact-at` works in
+its chat box, and its compaction notes say the limit was the reason. Without the
 console, the TUI works on its own.
 
 ## Use
@@ -48,7 +48,10 @@ All on `pi.events`; no import needed.
 
 - `pi-compact-at:request:v1` with `schema_version: "pi-compact-at.extension-request.v1"`,
   a `request_id`, and `operation`: `status`, or `set` with `limit` (tokens, or
-  `null` to remove). Answered on `pi-compact-at:response:v1` with `ok` and
-  `result: { limit, min }`, or `ok: false` and `error`.
+  `null` to remove) or `text` (as typed: `250k`, `off`). Answered on
+  `pi-compact-at:response:v1` with `ok` and `result: { limit, min }`, or `ok: false`
+  and `error`. It answers once the session's saved limit is known (after
+  `session_start`); before that there is no answer, so ask again.
+- `pi-compact-at:changed:v1` with `{ limit }`, whenever the limit changes.
 - `pi-compact-at:triggered:v1` with `{ limit, tokens }`, emitted just before a
   limit-triggered compaction starts (Pi itself labels it a manual compaction).

@@ -2,7 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import { decide } from "./decide.ts";
 import { MIN_LIMIT, checkLimit, formatTokens, parseLimit } from "./limit.ts";
-import { TRIGGERED_CHANNEL, registerLimitApi, type Triggered } from "./status-api.ts";
+import { CHANGED_CHANNEL, TRIGGERED_CHANNEL, registerLimitApi, type Triggered } from "./status-api.ts";
 
 /** Session entry holding the limit; the latest one on the branch wins. */
 export const LIMIT_ENTRY = "pi-compact-at:limit";
@@ -39,6 +39,7 @@ export default function piCompactAt(pi: ExtensionAPI): void {
 	/** The last compaction was ours and its outcome has not been seen yet. */
 	let awaitingResult = false;
 	let gaveUp = false;
+	let unsubscribeApi: (() => void) | undefined;
 
 	function reset(): void {
 		futile = 0;
@@ -85,6 +86,7 @@ export default function piCompactAt(pi: ExtensionAPI): void {
 		limit = next;
 		reset();
 		pi.appendEntry(LIMIT_ENTRY, { limit: next });
+		pi.events.emit(CHANGED_CHANNEL, { limit: next });
 		if (ctxRef && next !== null) evaluate(ctxRef, false);
 	}
 
@@ -92,14 +94,15 @@ export default function piCompactAt(pi: ExtensionAPI): void {
 		ctxRef = ctx;
 		reset();
 		limit = savedLimit(ctx);
+		// Answering only once the saved limit is known: a reader that asks earlier gets no answer and asks again.
+		unsubscribeApi?.();
+		unsubscribeApi = registerLimitApi(pi, { get: () => limit, set: setLimit });
 	});
 
 	pi.on("agent_settled", async (event, ctx) => {
 		ctxRef = ctx;
 		evaluate(ctx, event.aborted === true);
 	});
-
-	registerLimitApi(pi, { get: () => limit, set: setLimit });
 
 	pi.registerCommand("compact-at", {
 		description: `Compact at a token limit, e.g. /compact-at 250k (min ${formatTokens(MIN_LIMIT)}); /compact-at off; /compact-at shows it`,
