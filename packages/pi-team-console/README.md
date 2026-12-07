@@ -232,7 +232,7 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   `pi-compact-at.json`, and the context bar carries a dimmed tick at the limit.
   `/compact-at 250k`, `off`, `default` and `global 250k` work from the chat box
   and answer in the extension's own words, as in the terminal. The display
-  follows a hand edit of the file at the agent's next turn start or end. The
+  follows a hand edit of the file within a moment, even for an idle agent. The
   console only talks to the extension over `pi.events`, so agents without it
   show nothing and `/compact-at` is not offered for them.
 - **Status bar**: idle/busy and current tool, running jobs, watchers and
