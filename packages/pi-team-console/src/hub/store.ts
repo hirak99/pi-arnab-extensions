@@ -271,7 +271,7 @@ export class HubStore {
 	 * Updates how a tool call finished. Looks only at the newest messages (a call finishes soon after it starts),
 	 * records the change as one appended line, and returns the updated message, or undefined when there is nothing to update.
 	 */
-	async patchTool(key: string, callId: string, change: Partial<ToolInfo>, onlyIf?: (tool: ToolInfo) => boolean): Promise<ChatMessage | undefined> {
+	async patchTool(key: string, callId: string, changeOrFn: Partial<ToolInfo> | ((tool: ToolInfo) => Partial<ToolInfo>), onlyIf?: (tool: ToolInfo) => boolean): Promise<ChatMessage | undefined> {
 		const messages = await this.history(key);
 		let target: ChatMessage | undefined;
 		for (let i = messages.length - 1; i >= 0 && i >= messages.length - 1000; i--) {
@@ -282,6 +282,7 @@ export class HubStore {
 			}
 		}
 		if (!target?.tool || (onlyIf && !onlyIf(target.tool))) return undefined;
+		const change = typeof changeOrFn === "function" ? changeOrFn(target.tool) : changeOrFn;
 		target.tool = { ...target.tool, ...change };
 		const line = `${JSON.stringify({ patch: target.id, tool: change })}\n`;
 		await this.serialize(`history:${key}`, async () => {

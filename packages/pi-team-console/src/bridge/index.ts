@@ -691,6 +691,8 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 				toolCallId: event.toolCallId,
 				isError: event.isError === true,
 				...(typeof event.durationMs === "number" ? { durationMs: event.durationMs } : {}),
+				// A reply learns who it went to from its own result.
+				...(event.toolName === "team_reply" && typeof event.result?.details?.to === "string" && event.result.details.to.length <= 60 ? { target: event.result.details.to } : {}),
 			});
 		}
 		if (/^(job_|watch_|Task)/.test(String(event.toolName))) void refreshCounts();

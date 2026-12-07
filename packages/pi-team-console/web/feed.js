@@ -142,7 +142,8 @@ function feedHtml() {
 				const c = list[i];
 				const open = Boolean(c.tool) && store.openTool === c.id;
 				const attrs = c.tool ? ` data-tid="${esc(c.id)}" role="button" tabindex="0" aria-expanded="${open}"` : "";
-				chips += `<span class="${chipClasses(c.tool, open)}"${attrs} title="${esc(c.text)}">${esc(c.text)}${c.tool?.state === "error" ? " ✗" : ""}</span>`;
+				const text = c.tool?.label ?? c.text;
+				chips += `<span class="${chipClasses(c.tool, open)}"${attrs} title="${esc(text)}">${esc(text)}${c.tool?.state === "error" ? " ✗" : ""}</span>`;
 				if (open) details += toolDetailHtml(c);
 			}
 			i--;
@@ -174,7 +175,7 @@ function toggleTool(id) {
 function toolDetailHtml(m) {
 	const t = m.tool;
 	return (
-		`<div class="tdetail"><div class="thead"><b>${esc(m.text)}</b><br>${esc(t.name)} · started ${esc(fmtTime(m.ts))} · ${esc(stateText(t))}</div>` +
+		`<div class="tdetail"><div class="thead"><b>${esc(t.label ?? m.text)}</b><br>${esc(t.name)} · started ${esc(fmtTime(m.ts))} · ${esc(stateText(t))}</div>` +
 		(t.detail ? `<pre>${esc(t.detail)}</pre>` : `<div class="tnone">No arguments were recorded for this call.</div>`) +
 		"</div>"
 	);

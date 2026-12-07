@@ -772,14 +772,20 @@ export class Hub {
 		this.scheduleAgents();
 	}
 
+	/** Team agent id (lower case) to the agent's name, from the registry. */
+	private teamNames(): Map<string, string> {
+		const byId = new Map<string, string>();
+		for (const agent of this.registry.values()) byId.set(agent.registryId.toLowerCase(), agent.name);
+		return byId;
+	}
+
 	/**
 	 * Replaces team agent ids in a tool's arguments by the agent's name (`"<id>"` becomes `Name (<first 8 of the id>)`),
 	 * and returns the names found. Ids the registry does not know are left as they are.
 	 */
 	private nameTeamAgents(text: string): { text: string; names: string[] } {
 		const names: string[] = [];
-		const byId = new Map<string, string>();
-		for (const agent of this.registry.values()) byId.set(agent.registryId.toLowerCase(), agent.name);
+		const byId = this.teamNames();
 		const replaced = text.replace(/"?\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b"?/gi, (whole, id: string) => {
 			const name = byId.get(id.toLowerCase());
 			if (!name) return whole;
@@ -790,7 +796,7 @@ export class Hub {
 	}
 
 	/** Records how a tool call finished and tells the browsers looking at the agent. */
-	private async updateTool(key: string, callId: string, change: Partial<ToolInfo>, onlyIf?: (tool: ToolInfo) => boolean): Promise<void> {
+	private async updateTool(key: string, callId: string, change: Partial<ToolInfo> | ((tool: ToolInfo) => Partial<ToolInfo>), onlyIf?: (tool: ToolInfo) => boolean): Promise<void> {
 		const updated = await this.store.patchTool(key, callId, change, onlyIf);
 		if (updated?.tool) this.broadcastToViewers(key, () => ({ type: "toolUpdate", agentKey: key, messageId: updated.id, tool: updated.tool as ToolInfo }));
 	}
@@ -961,7 +967,14 @@ export class Hub {
 			case "toolEnd": {
 				if (typeof message.toolCallId !== "string") return undefined;
 				const duration = typeof message.durationMs === "number" && Number.isFinite(message.durationMs) && message.durationMs >= 0 ? Math.round(Math.min(message.durationMs, 86_400_000)) : undefined;
-				await this.updateTool(key, message.toolCallId, { state: message.isError === true ? "error" : "ok", ...(duration !== undefined ? { durationMs: duration } : {}) });
+				const state = message.isError === true ? "error" : "ok";
+				const recipient = typeof message.target === "string" ? this.teamNames().get(message.target.toLowerCase()) : undefined;
+				await this.updateTool(key, message.toolCallId, (tool) => ({
+					state,
+					...(duration !== undefined ? { durationMs: duration } : {}),
+					// A reply now knows who it went to: the chip names them and the panel starts with them.
+					...(recipient && tool.name === "team_reply" ? { label: `📨 → ${recipient}`, detail: `to: ${recipient} (${(message.target as string).toLowerCase().slice(0, 8)})${tool.detail ? `\n${tool.detail}` : ""}` } : {}),
+				}));
 				return undefined;
 			}
 			case "listUsers": {

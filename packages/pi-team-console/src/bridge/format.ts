@@ -20,6 +20,14 @@ export function toolLabel(toolName: string, args: unknown): string {
 			return `🔎 finding files${path ? ` in${path}` : ""}`;
 		case "ls":
 			return `📁 listing${path}`;
+		case "team_send_message":
+			return "📨 team message";
+		case "team_reply":
+			return "📨 ↩ reply";
+		case "team_broadcast": {
+			const teams = Array.isArray(record.teams) ? record.teams.filter((team): team is string => typeof team === "string").map((team) => team.slice(0, 30)) : [];
+			return `📨 → ${teams.length ? teams.slice(0, 6).join(", ") : "everyone"}`;
+		}
 		default:
 			return `⚙️ ${toolName}`;
 	}

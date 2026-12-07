@@ -171,3 +171,38 @@ test("a team message chip names its recipient, and ids the registry does not kno
 		await fx.cleanup();
 	}
 });
+
+test("a reply's recipient from the result is used only for team_reply, only when known, and survives a restart", async () => {
+	let fx = await fixture();
+	try {
+		fx.registry.agents.push({ sessionId: "01a1f8f8-0000-7000-8000-00000000d001", registryId: DEV1, name: "Dev Agent 1", teams: ["dev"], cwd: "/work/dev", status: "active" });
+		await fx.hub.syncRegistry();
+		const browser = await viewing(fx);
+		const bridge = await openBridge(fx, KEY);
+		const start = (id: string, name: string) => bridge.send({ type: "tool", label: `⚙️ ${name}`, toolCallId: id, toolName: name, detail: "x" } satisfies BridgeToHub);
+		const ended = (id: string) => browser.waitFor((m): m is Extract<HubToBrowser, { type: "toolUpdate" }> => update(m) && m.tool.callId === id);
+
+		start("a", "team_reply");
+		bridge.send({ type: "toolEnd", toolCallId: "a", target: DEV1.toUpperCase() } satisfies BridgeToHub);
+		assert.equal((await ended("a")).tool.label, "📨 → Dev Agent 1", "ids match regardless of case");
+
+		start("b", "team_reply");
+		bridge.send({ type: "toolEnd", toolCallId: "b", target: "11111111-2222-3333-4444-555555555555" } satisfies BridgeToHub);
+		const stranger = await ended("b");
+		assert.deepEqual([stranger.tool.label, stranger.tool.detail], [undefined, "x"], "an unknown recipient changes nothing");
+
+		start("c", "bash");
+		bridge.send({ type: "toolEnd", toolCallId: "c", target: DEV1 } satisfies BridgeToHub);
+		const bash = await ended("c");
+		assert.deepEqual([bash.tool.label, bash.tool.detail], [undefined, "x"], "other tools ignore a target");
+
+		browser.close();
+		bridge.close();
+		fx = await fx.restart();
+		const saved = (await fx.hub.store.tail(KEY)).messages.filter((m) => m.role === "tool");
+		assert.deepEqual(saved.map((m) => m.tool?.label), ["📨 → Dev Agent 1", undefined, undefined]);
+		assert.match(saved[0]?.tool?.detail ?? "", /^to: Dev Agent 1 \(6259e1f1\)\nx$/);
+	} finally {
+		await fx.cleanup();
+	}
+});
