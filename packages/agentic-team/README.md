@@ -120,6 +120,19 @@ responsibilities with `team_get_self()` and other agents' responsibilities with
 A session outside tmux can still register and receive native inbox delivery.
 Without a tmux pane, liveness relies on the registered process ID.
 
+## The agent's name in the environment
+
+While a session is registered, the extension sets `PI_TEAM_AGENT` in the agent's
+own process to its exact registered name (for example `Dev Agent 2`). Commands
+the agent runs (`bash`, background jobs, watches, subagents) inherit it, so
+scripts can tell which agent runs them. Quote it: the name contains spaces.
+
+It follows `team_update` renames and is restored after `/reload` and when a
+session is resumed. It is unset before the session registers, after a new
+session starts in the same process, and when the extension is not loaded, so an
+empty value means "unknown", never a wrong name. The name is not unique; use
+the registration id where that matters.
+
 ## Agent tools
 
 | Tool | Purpose |

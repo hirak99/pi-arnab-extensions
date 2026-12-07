@@ -16,9 +16,19 @@ import type { AgentRegistration, RegistrationInput, TeamMessage } from "./types.
 
 const REGISTRATION_ENTRY = "pi-agentic-team-registration";
 const TEAM_NOTIFICATION_TYPE = "team-message-notification";
+/** The registered name, for scripts the agent runs (bash commands, jobs, watches inherit this process's environment). */
+const NAME_ENV = "PI_TEAM_AGENT";
+
+/** Sets the variable to the agent's exact registered name, or removes it when there is none. */
+function exposeName(name: string | undefined): void {
+	if (name) process.env[NAME_ENV] = name;
+	else delete process.env[NAME_ENV];
+}
 
 interface TeamReloadBridge {
 	agentId: string;
+	/** The registered name, so it is known again as soon as the session restarts. */
+	name?: string | undefined;
 	instanceId: string;
 	delivered: string[];
 	sessionId: string;
@@ -117,6 +127,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 		const registration = await store.register(registrationInput(ctx, duties, name, teams), selfAgentId);
 		selfAgentId = registration.agent_id;
 		selfInstanceId = registration.instance_id;
+		exposeName(registration.name);
 		pi.appendEntry(REGISTRATION_ENTRY, { agent_id: registration.agent_id });
 		await startInboxDelivery(ctx);
 		return registration;
@@ -188,11 +199,14 @@ export default function teamExtension(pi: ExtensionAPI) {
 		inboxDelivery = undefined;
 		selfAgentId = undefined;
 		selfInstanceId = undefined;
+		// A new session in this process (/new, /resume) must not keep the previous one's name.
+		exposeName(undefined);
 		const bridge = takeTeamReloadBridge();
 		const nextSessionId = ctx.sessionManager.getSessionId();
 		if (_event?.reason === "reload" && bridge?.sessionId === nextSessionId && bridge.root === ctx.cwd) {
 			selfAgentId = bridge.agentId;
 			selfInstanceId = bridge.instanceId;
+			exposeName(bridge.name);
 			await startInboxDelivery(ctx, bridge.delivered);
 			return;
 		}
@@ -218,6 +232,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 			const restored = await store.register(registrationInput(ctx, current.duties, current.name), restoredId);
 			selfAgentId = restored.agent_id;
 			selfInstanceId = restored.instance_id;
+			exposeName(restored.name);
 			await startInboxDelivery(ctx);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -229,6 +244,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 			await inboxDelivery?.stop({ preserveDelivered: true });
 			storeTeamReloadBridge({
 				agentId: selfAgentId,
+				name: process.env[NAME_ENV],
 				instanceId: selfInstanceId,
 				delivered: [...(inboxDelivery?.snapshotDelivered() ?? [])],
 				sessionId: ctx.sessionManager.getSessionId(),
@@ -237,6 +253,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 			inboxDelivery = undefined;
 			selfAgentId = undefined;
 			selfInstanceId = undefined;
+			exposeName(undefined);
 			return;
 		}
 		await inboxDelivery?.stop();
@@ -244,6 +261,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 		if (selfAgentId && selfInstanceId) await store.deactivate(selfAgentId, selfInstanceId);
 		selfAgentId = undefined;
 		selfInstanceId = undefined;
+		exposeName(undefined);
 	});
 
 	async function recordReceipt(messageId: string | undefined): Promise<void> {
@@ -359,7 +377,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 			})),
 		}),
 		async execute(_toolCallId, params) {
-			await store.updateAgent(requireSelf(), params);
+			exposeName((await store.updateAgent(requireSelf(), params)).name);
 			return {
 				content: [{ type: "text" as const, text: "Team registration updated." }],
 				details: { updated: true },
