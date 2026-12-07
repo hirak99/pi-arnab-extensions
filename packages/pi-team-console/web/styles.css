@@ -15,8 +15,10 @@ a { color:var(--accent); }
 /* layout */
 .app { display:grid; grid-template-columns:300px minmax(0,1fr) 340px; grid-template-rows:52px auto auto minmax(0,1fr); height:100vh; height:100dvh; height:var(--app-h, 100dvh); }
 header.top { grid-column:1/-1; grid-row:1; display:flex; align-items:center; gap:12px; padding:0 16px; background:var(--panel); border-bottom:1px solid var(--line); position:relative; z-index:5; }
+/* In the header the name gives way first: the server-status chip and the avatar always stay whole. */
+header.top .logo { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .logo { font-weight:700; } .logo span { color:var(--accent); } .logo.big { font-size:26px; text-align:center; margin-bottom:6px; }
-.spacer { flex:1; min-width:0; display:flex; justify-content:flex-end; }
+.spacer { flex:1 0 auto; display:flex; justify-content:flex-end; }
 /* Server stats: pinned chips in the header's free space, everything else in the panel. */
 .statsbar { display:flex; align-items:center; gap:6px; min-width:0; max-width:100%; overflow:hidden; background:none; border:0; padding:0; color:inherit; }
 .schip { position:relative; display:inline-flex; align-items:center; gap:6px; flex:none; padding:2px 9px; border-radius:999px; border:1px solid var(--line); background:var(--panel2); font-size:12px; line-height:18px; white-space:nowrap; }
@@ -37,7 +39,7 @@ header.top { grid-column:1/-1; grid-row:1; display:flex; align-items:center; gap
 .sage, .sstale, .mextra { color:var(--muted); font-size:12px; font-weight:400; } .sstale { color:var(--busy); text-align:right; }
 .mrow { margin:6px 0; } .mtop { display:flex; justify-content:space-between; } .mrow .sbar { display:block; width:100%; margin-top:3px; }
 .mval { font-variant-numeric:tabular-nums; } .mval.warn { color:var(--busy); } .mval.crit { color:var(--err); }
-.me { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:14px; cursor:pointer; position:relative; user-select:none; }
+.me { flex:none; display:flex; align-items:center; gap:8px; color:var(--muted); font-size:14px; cursor:pointer; position:relative; user-select:none; }
 .avatar { width:28px; height:28px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:12px; font-weight:700; color:#fff; background:#4f7cff; flex:none; }
 .avatar.t1 { background:#a855f7; } .avatar.t2 { background:#0e9f6e; } .avatar.t3 { background:#d97706; }
 .avatar.bot { background:#0e9f6e; font-size:14px; }
@@ -313,6 +315,11 @@ kbd { background:var(--panel2); border:1px solid var(--line); border-radius:4px;
   button.send, button.stop { width:44px; height:44px; padding:0; flex:none; display:inline-grid; place-items:center; }
   button.stop[data-busy="false"] { display:none; }
   .hint { display:none; }
+}
+/* Most phones: the menu button is just the icon and the header gaps are tighter, so the name, the chip and the avatar fit. */
+@media (max-width:430px) {
+  header.top { gap:8px; }
+  .burger .lbl { display:none; }
 }
 
 /* Phones: fold the bars away while reading (see reading.js); a slim line stays. */
