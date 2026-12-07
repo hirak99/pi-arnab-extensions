@@ -151,7 +151,10 @@ main { grid-column:2; grid-row:4; display:grid; grid-template-rows:minmax(0,1fr)
 .pill.idle { color:var(--ok); border-color:#1f5a37; }
 .pill.waiting { color:var(--waiting); border-color:#6b5512; }
 .pill.busy { color:var(--busy); border-color:#6b5512; }
-.bar { width:80px; height:6px; border-radius:3px; background:var(--line); overflow:hidden; display:inline-block; }
+.bar { position:relative; width:80px; height:6px; border-radius:3px; background:var(--line); overflow:hidden; display:inline-block; }
+/* Where the compaction limit is set (see limitTick); dark once the fill has passed it, so it stays visible. */
+.bar .tick { position:absolute; top:0; bottom:0; width:2px; margin-left:-1px; background:var(--text); opacity:.4; }
+.bar .tick.past { background:var(--panel); opacity:.55; }
 .bar i { display:block; height:100%; background:var(--accent); }
 .bar i.hot { background:var(--flag); } .bar i.crit { background:var(--err); }
 .tabs { grid-column:2 / -1; grid-row:3; display:none; gap:6px; padding:6px 12px; background:var(--panel); border-bottom:1px solid var(--line); }

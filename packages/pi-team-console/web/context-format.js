@@ -3,6 +3,17 @@
 const nf = new Intl.NumberFormat("en-US");
 export const fmtCount = (n) => nf.format(Math.round(n));
 
+/**
+ * Where the compaction limit sits on the context bar, as a percentage of its length; null when there is nothing
+ * sensible to draw: no limit, an unknown window, or a limit at or above the window (Pi's own threshold comes first).
+ */
+export function limitTick(agent) {
+	const limit = agent?.compactAt;
+	const window = agent?.contextWindow;
+	if (typeof limit !== "number" || typeof window !== "number" || !(limit > 0) || !(window > 0) || limit >= window) return null;
+	return Math.round((1000 * limit) / window) / 10;
+}
+
 /** Whether the agent reported anything about its context: the pill is shown, and clickable, when so. */
 export function hasContext(agent) {
 	return typeof agent?.contextPercent === "number" || typeof agent?.contextWindow === "number";

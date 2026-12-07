@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 // @ts-expect-error The browser modules are plain JavaScript without type declarations.
-import { contextLines, fmtCount, hasContext } from "../web/context-format.js";
+import { contextLines, fmtCount, hasContext, limitTick } from "../web/context-format.js";
 
 const text = (lines: Array<{ main?: string; sub?: string }>) => lines.map((l) => l.main ?? l.sub);
 
@@ -43,4 +43,18 @@ test("the popover shows the compaction limit, how far away it is, and how to cha
 	assert.equal(text(contextLines({ contextWindow: 1_000_000, compactAt: 250_000 }))[2], "Compacts at 250,000 tokens", "no distance while the size is unknown");
 	assert.match(text(contextLines({ contextTokens: 5, contextWindow: 10, compactAt: null })).join("\n"), /No compaction limit\. Set one with \/compact-at 250k\./);
 	assert.equal(text(contextLines({ contextTokens: 5, contextWindow: 10 })).join("\n").includes("compact"), false, "silent when the extension is not loaded");
+});
+
+test("the limit is drawn on the bar at its share of the window, and nowhere when that would mean nothing", () => {
+	assert.equal(limitTick({ compactAt: 250_000, contextWindow: 1_000_000 }), 25);
+	assert.equal(limitTick({ compactAt: 300_000, contextWindow: 1_000_000 }), 30);
+	assert.equal(limitTick({ compactAt: 60_000, contextWindow: 200_000 }), 30);
+	assert.equal(limitTick({ compactAt: 123_456, contextWindow: 1_000_000 }), 12.3, "one decimal is enough for a few pixels");
+	assert.equal(limitTick({ compactAt: null, contextWindow: 1_000_000 }), null, "no limit set");
+	assert.equal(limitTick({ contextWindow: 1_000_000 }), null, "extension not loaded");
+	assert.equal(limitTick({ compactAt: 250_000 }), null, "window unknown (an older bridge)");
+	assert.equal(limitTick({ compactAt: 1_000_000, contextWindow: 1_000_000 }), null, "Pi's own threshold fires first");
+	assert.equal(limitTick({ compactAt: 2_000_000, contextWindow: 1_000_000 }), null);
+	assert.equal(limitTick({ compactAt: 0, contextWindow: 1_000_000 }), null);
+	assert.equal(limitTick(undefined), null);
 });
