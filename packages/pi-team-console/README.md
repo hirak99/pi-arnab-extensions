@@ -11,6 +11,12 @@ highlights on a board. It was called `pi-web-ui` before 2026-12-04; see
 - **Bridge** (this package's Pi extension): loaded in each Pi session. It streams the conversation to the hub and
   injects prompts that arrive from the browser.
 
+![The team console on a desktop: agent list, chat with a review card, and the board](docs/desktop.webp)
+
+<img src="docs/phone-chat.webp" alt="The chat on a phone" width="320"> <img src="docs/phone-board.webp" alt="The board on a phone" width="320">
+
+*Screenshots show invented agents and data.*
+
 Nothing runs unless you configure it: no config file means no server, and the
 bridge does nothing on a machine without one.
 
