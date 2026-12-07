@@ -463,7 +463,7 @@ export class HubStore {
 		owner?: string;
 		to?: string[];
 	}): Mark {
-		const existing = this.state.marks.find(
+		const same = this.state.marks.filter(
 			(mark) =>
 				mark.agentKey === input.agentKey &&
 				mark.messageId === input.messageId &&
@@ -471,7 +471,22 @@ export class HubStore {
 				mark.state === "set" &&
 				(input.kind !== "bookmark" || mark.owner === input.owner),
 		);
-		if (existing) return existing;
+		if (input.by === "agent") {
+			if (same[0]) return same[0];
+		} else {
+			// A person marking a message. An agent's highlight that this person removed is only closed for
+			// them, so it still counts as "set" in the store: reopen it for them instead of reporting it
+			// as already there, or they could never highlight that message again.
+			for (const mark of same) {
+				if (mark.clears?.[input.by]) {
+					delete mark.clears[input.by];
+					if (Object.keys(mark.clears).length === 0) delete mark.clears;
+					this.touch();
+					return mark;
+				}
+				if (!this.closure(mark, input.by)) return mark;
+			}
+		}
 		const mark: Mark = {
 			id: randomUUID(),
 			agentKey: input.agentKey,
