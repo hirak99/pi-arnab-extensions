@@ -27,8 +27,6 @@ function exposeName(name: string | undefined): void {
 
 interface TeamReloadBridge {
 	agentId: string;
-	/** The registered name, so it is known again as soon as the session restarts. */
-	name?: string | undefined;
 	instanceId: string;
 	delivered: string[];
 	sessionId: string;
@@ -206,7 +204,9 @@ export default function teamExtension(pi: ExtensionAPI) {
 		if (_event?.reason === "reload" && bridge?.sessionId === nextSessionId && bridge.root === ctx.cwd) {
 			selfAgentId = bridge.agentId;
 			selfInstanceId = bridge.instanceId;
-			exposeName(bridge.name);
+			// Read from the registry, not carried over the reload: the handoff written by an older version of
+			// this extension (the one being reloaded away from) has no name in it.
+			exposeName(await store.getAgent(bridge.agentId).then((agent) => agent.name, () => undefined));
 			await startInboxDelivery(ctx, bridge.delivered);
 			return;
 		}
@@ -244,7 +244,6 @@ export default function teamExtension(pi: ExtensionAPI) {
 			await inboxDelivery?.stop({ preserveDelivered: true });
 			storeTeamReloadBridge({
 				agentId: selfAgentId,
-				name: process.env[NAME_ENV],
 				instanceId: selfInstanceId,
 				delivered: [...(inboxDelivery?.snapshotDelivered() ?? [])],
 				sessionId: ctx.sessionManager.getSessionId(),

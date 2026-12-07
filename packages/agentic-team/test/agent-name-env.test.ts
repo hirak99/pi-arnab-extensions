@@ -89,8 +89,19 @@ test("a command the agent runs sees its exact registered name, through register,
 	await reloaded.start("reload");
 	assert.equal(childSees(), "Dev Agent Two", "after reload");
 
+	// The first /reload after upgrading hands over what the OLD extension wrote, which has no name.
+	await reloaded.shutdown("reload");
+	const bridgeKey = Symbol.for("pi-agentic-team.reload-bridge");
+	const handoff = { ...(Reflect.get(globalThis, bridgeKey) as Record<string, unknown>) };
+	delete handoff.name;
+	Reflect.set(globalThis, bridgeKey, handoff);
+	const upgraded = createHarness(root, entries);
+	open.push(upgraded);
+	await upgraded.start("reload");
+	assert.equal(childSees(), "Dev Agent Two", "after a reload from a version that did not hand over the name");
+
 	// Quit and resume the same session later: the saved registration brings the name back.
-	await reloaded.shutdown("quit");
+	await upgraded.shutdown("quit");
 	assert.equal(childSees(), "<unset>", "after quit");
 	const resumed = createHarness(root, entries);
 	open.push(resumed);
