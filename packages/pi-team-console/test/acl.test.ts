@@ -329,3 +329,55 @@ test("changing the access in the config takes effect at once, for a viewer who h
 		await fx.cleanup();
 	}
 });
+
+test("moving an agent out of a user's team in the registry closes the view they had open and stops live messages", async () => {
+	const { fx, johnny, ops } = await setup(parseAccess({ users: { johnny: { teams: { ops: "view", sec: "none" } } } }, ["arnab", "johnny"]));
+	try {
+		johnny.send({ type: "open", agentKey: KEY2 });
+		await johnny.waitFor(isHistory);
+		ops.send({ type: "message", role: "assistant", text: "while visible" } satisfies BridgeToHub);
+		await johnny.waitFor((m) => m.type === "message" && m.message.text === "while visible", "while visible");
+
+		const agent = fx.registry.agents.find((a) => a.sessionId === KEY2);
+		assert.ok(agent);
+		agent.teams = ["sec"];
+		await fx.hub.syncRegistry();
+		await johnny.next((m) => agentsMsg(m) && m.agents.every((a) => a.key !== KEY2));
+		ops.send({ type: "message", role: "assistant", text: "after the move" } satisfies BridgeToHub);
+		await flush(fx, ops.ws);
+		await flush(fx, johnny.ws);
+		assert.equal(johnny.messages.some((m) => m.type === "message" && m.message.text === "after the move"), false);
+		assert.equal([...(fx.hub as any).browsers].find((b: any) => b.user.id === "johnny").openKey, undefined, "the open view was closed");
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("an agent remembered without its teams is treated as outside the registry once access rules exist", async () => {
+	const { fx } = await setup();
+	try {
+		const hub = fx.hub as any;
+		hub.registry.delete(KEY);
+		hub.store.rememberAgent(KEY, { name: "ML Engineer 1", cwd: "/work/ml", registryId: "r1" });
+		delete hub.store.knownAgents()[KEY].teams; // a record written before teams were recorded
+		assert.equal(hub.canSee("johnny", KEY), false, "a team-level none is not undone by the missing teams");
+		hub.options.config = { ...hub.options.config, access: parseAccess({}, ["arnab", "johnny"]) };
+		assert.equal(hub.canSee("johnny", KEY), true, "without access rules nothing changes");
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+test("even if a view were left open on an agent the user cannot see, live messages are not sent to it", async () => {
+	const { fx, johnny, ml } = await setup();
+	try {
+		const conn = [...(fx.hub as any).browsers].find((b: any) => b.user.id === "johnny");
+		conn.openKey = KEY; // the state the sweeps exist to prevent; the send guard must hold on its own
+		ml.send({ type: "message", role: "assistant", text: "must not arrive" } satisfies BridgeToHub);
+		await flush(fx, ml.ws);
+		await flush(fx, johnny.ws);
+		assert.equal(johnny.messages.some((m) => JSON.stringify(m).includes("must not arrive")), false);
+	} finally {
+		await fx.cleanup();
+	}
+});

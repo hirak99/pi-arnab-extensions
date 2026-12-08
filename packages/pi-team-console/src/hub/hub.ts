@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { WebSocket, WebSocketServer } from "ws";
 
-import { atLeast, levelFor, type AgentRef, type Level } from "../access.ts";
+import { atLeast, isEmptyAccess, levelFor, type AgentRef, type Level } from "../access.ts";
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
 import type { ConsoleConfig, ConsolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
@@ -354,7 +354,7 @@ export class Hub {
 			this.broadcastStats();
 		}
 		// Someone whose access to the open agent was withdrawn stops receiving it at once; the agent list follows.
-		for (const browser of this.browsers) if (browser.openKey && !this.canSee(browser.user.id, browser.openKey)) delete browser.openKey;
+		this.closeViewsWithoutAccess();
 		this.scheduleAgents();
 		for (const id of removed) await this.push?.removeUser(id);
 		for (const id of [...removed, ...passwordChanged]) {
@@ -444,6 +444,10 @@ export class Hub {
 		return this.registryRefresh;
 	}
 
+	private closeViewsWithoutAccess(): void {
+		for (const browser of this.browsers) if (browser.openKey && !this.canSee(browser.user.id, browser.openKey)) delete browser.openKey;
+	}
+
 	private async refreshRegistry(notify = false): Promise<void> {
 		if (!this.options.registry || this.stopped) return;
 		let agents: RegistryAgent[];
@@ -467,6 +471,8 @@ export class Hub {
 				});
 			}
 		}
+		// A team change can withdraw access just as a config change can.
+		this.closeViewsWithoutAccess();
 		if (notify) this.scheduleAgents();
 	}
 
@@ -688,7 +694,11 @@ export class Hub {
 		const reg = this.registry.get(key);
 		if (reg) return { registryId: reg.registryId, teams: reg.teams };
 		const known = this.store.knownAgents()[key];
-		return known?.registryId ? { registryId: known.registryId, teams: known.teams ?? [] } : undefined;
+		if (!known?.registryId) return undefined;
+		// Remembered before teams were recorded: with access rules in force an unknown team could hide a team-level
+		// "none", so such an agent counts as outside the registry (the fail-closed side) until the registry lists it.
+		if (!known.teams && !isEmptyAccess(this.options.config.access)) return undefined;
+		return { registryId: known.registryId, teams: known.teams ?? [] };
 	}
 
 	/** The user's level on the agent: none means it does not exist for them. */
