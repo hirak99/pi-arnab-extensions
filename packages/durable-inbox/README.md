@@ -9,7 +9,7 @@ Provides:
 - `MessageStore`: one file per direct message, atomic writes, no database.
   Direct inboxes live at `inboxes/<recipient>/<id>.md`. Identity validation
   is the consumer's concern; the store enforces body limits and read semantics.
-  Direct messages may carry an optional shared broadcast ID and audience-team metadata without changing
+  Direct messages may carry an optional shared broadcast ID and audience metadata (teams, and the names of agents selected explicitly) without changing
   their per-recipient identity or read-receipt behavior.
 - `InboxDelivery`: watches a recipient's inbox and delivers unread messages
   through a caller-supplied native sender, never via terminal or user-input

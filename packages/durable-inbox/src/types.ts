@@ -13,6 +13,8 @@ export interface MessageMetadata {
 	broadcast_id?: string;
 	/** Selected audience teams; an empty array means all agents. */
 	teams?: string[];
+	/** Names of agents the sender selected explicitly (at send time), shown in the audience line next to the teams. */
+	agents?: string[];
 }
 
 export interface Message {
@@ -36,6 +38,7 @@ export interface WriteMessageInput {
 	delivery?: MessageDelivery | undefined;
 	broadcastId?: string | undefined;
 	teams?: string[] | undefined;
+	agents?: string[] | undefined;
 }
 
 export interface ReadMessageOptions {

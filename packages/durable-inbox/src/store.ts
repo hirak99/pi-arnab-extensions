@@ -92,6 +92,7 @@ export function messageMarkdown(metadata: MessageMetadata, body: string): string
 		...(metadata.delivery ? [`delivery: ${JSON.stringify(metadata.delivery)}`] : []),
 		...(metadata.broadcast_id ? [`broadcast_id: ${JSON.stringify(metadata.broadcast_id)}`] : []),
 		...(metadata.teams ? [`teams: ${JSON.stringify(metadata.teams)}`] : []),
+		...(metadata.agents ? [`agents: ${JSON.stringify(metadata.agents)}`] : []),
 		"---",
 		body,
 		"",
@@ -175,6 +176,7 @@ export class MessageStore {
 			delivery: input.delivery ?? "inline",
 			...(input.broadcastId !== undefined ? { broadcast_id: input.broadcastId } : {}),
 			...(input.teams !== undefined ? { teams: input.teams } : {}),
+			...(input.agents !== undefined ? { agents: input.agents } : {}),
 		};
 		return this.writeMessage(input, metadata, join(this.root, "inboxes", input.to, `${metadata.id}.md`));
 	}
