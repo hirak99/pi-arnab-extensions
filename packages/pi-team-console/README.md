@@ -93,11 +93,77 @@ times the budget.
   marked `Secure`. The server reads no forwarded headers. It warns when bound
   to a non-loopback address with `secure: false`.
 - Reload without restarting: send the hub `SIGHUP` (`systemctl --user reload
-  pi-team-console`). Users (added, removed, new password), `history`, `server.name`,
+  pi-team-console`). Users (added, removed, new password), `access`, `history`, `server.name`,
   `serverStats`, `push`, `toolDetails` and `messageDetails` take effect;
   a removed user or one with a new password is signed out everywhere. Changes
   to `server.host`, `port` or `secure` need a restart and are reported. A config that fails to parse is
   rejected and the previous one stays in force.
+
+### Access: who may see and talk to which agent
+
+By default every user may read and chat with every team agent. The optional
+`access` section limits that per user. Three levels:
+
+- `none`: the agent does not exist for that user: not in the sidebar, the board,
+  "Needs you", the unread counts or push notifications, and its history and images
+  are refused.
+- `view`: read the chat, the board and the status chips; bookmark, pin, mute and
+  dismiss reviews for themselves. No sending, `/stop` or other commands, replying
+  to a card, highlighting or renaming (those change what everyone sees).
+- `chat`: everything above, plus sending prompts and commands, replying to cards,
+  highlighting and renaming.
+
+```json
+{
+  "users": {
+    "alex":  { "displayName": "Alex",  "passwordHash": "scrypt$…" },
+    "sam":   { "displayName": "Sam",   "passwordHash": "scrypt$…" },
+    "priya": { "displayName": "Priya", "passwordHash": "scrypt$…" }
+  },
+
+  "access": {
+    "default": { "agents": "chat", "ephemeral": "none" },
+    "users": {
+      "sam": {
+        "agents": "view",
+        "teams": { "ml": "chat" },
+        "agent": { "11111111-1111-4111-8111-111111111111": "none" }
+      },
+      "priya": {
+        "agents": "none",
+        "teams": { "dev": "chat", "ops": "view" }
+      },
+      "alex": { "ephemeral": "chat" }
+    }
+  }
+}
+```
+
+Here Alex has the defaults: chat with every team agent. Sam may only view team
+agents, may chat with team `ml`, and cannot see one particular agent at all.
+Priya sees only teams `dev` (chat) and `ops` (view). `access.default` shows the
+built-in values, so leaving the whole section out changes nothing.
+
+The most specific grant wins: the agent's own id, then its teams (several
+matching teams give the highest level, so one more team never removes access),
+then the user's grant for the class (`agents`: agents in the team registry),
+then `access.default`, then the built-in default. Agents are named by team agent
+id, as listed by `team_list_agents`; teams by team name (lower case). `ephemeral`
+is for sessions outside the team registry; it is accepted now and takes effect
+when those sessions are shown (a console with a single user will then show them
+to that user).
+
+Mistakes never grant by accident: an unknown key, user, level or malformed id
+rejects the whole config on reload, and the previous one stays in force. The user
+id `all` is reserved (cards use it for everyone). A change applies at once on
+reload, including to someone who has the agent open: they stop receiving it.
+
+Agents are told what they cannot do: a review or highlight addressed to someone
+who cannot see the agent is refused with the names of those who can, and
+`web_list_users` lists only the users who can see the asking agent. A person who
+may only view an agent still gets pushes for cards addressed to them. The
+`/api/image/<id>` route follows the same rule (images saved before access control
+had no owner and stay fetchable by their unguessable id).
 
 ### Tool call details
 
@@ -195,8 +261,11 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
 - Images enter only through the `web_send_image` tool, are accepted only when
   the file's bytes are PNG, JPEG, GIF or WebP (no SVG), are capped at 8 MiB,
   and are served only to signed-in users with a sandboxing CSP.
-- Every signed-in user can chat with every agent. Per-user access control and
-  read-only users are not implemented.
+- Every signed-in user can chat with every team agent unless `access` says
+  otherwise (see [Access](#access-who-may-see-and-talk-to-which-agent)): it can hide
+  agents from a user or make them read-only. Users are not isolated beyond that:
+  server stats are shown to everyone, and anyone with `chat` on an agent can ask
+  it to run anything.
 
 ## What you see
 
