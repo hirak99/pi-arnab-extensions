@@ -36,11 +36,14 @@ function tint(author) {
 	return 1 + (h % 3);
 }
 
+/** Whether the user may change what is shared on, or talk to, the open agent (false on agents they may only view). */
+const canChat = () => selectedAgent()?.access !== "view";
+
 function actionsHtml(marks, star, copy = true) {
 	return `<div class="actions"><span data-act="bookmark" class="${marks.bookmark ? "on" : ""}" title="${marks.bookmark ? "Remove bookmark" : "Bookmark"}">🔖</span>` +
-		(star ? `<span data-act="highlight" class="${marks.highlight ? "on" : ""}" title="${marks.highlight ? "Remove highlight" : "Highlight"}">★</span>` : "") +
+		(star && canChat() ? `<span data-act="highlight" class="${marks.highlight ? "on" : ""}" title="${marks.highlight ? "Remove highlight" : "Highlight"}">★</span>` : "") +
 		(copy ? `<span data-act="copy" title="Copy as markdown">📋</span>` : "") +
-		`<span data-act="quote" title="Quote reply">↩</span></div>`;
+		(canChat() ? `<span data-act="quote" title="Quote reply">↩</span>` : "") + "</div>";
 }
 
 /** The message's markdown as written; a card's leading [Review Needed]/[Highlight] label is left out (the UI shows it as a tagline). */
@@ -114,7 +117,7 @@ function botHtml(m, marks, newestId) {
 	}
 	const foldable = !flagSet && !marks.highlight && m.id !== newestId;
 	const flagbar = flagSet && marks.flag.forYou !== false
-		? `<div class="flagbar"><button class="btn pri" data-act="reply">Reply</button><button class="btn" data-act="reviewed" data-mark="${esc(marks.flag.id)}">✓ Reviewed</button><span>open for ${esc(dur(marks.flag.at))}</span></div>`
+		? `<div class="flagbar">${canChat() ? '<button class="btn pri" data-act="reply">Reply</button>' : ""}<button class="btn" data-act="reviewed" data-mark="${esc(marks.flag.id)}">✓ Reviewed</button><span>open for ${esc(dur(marks.flag.at))}</span></div>`
 		: "";
 	const cleared = marks.flag?.state === "cleared" && !marks.highlight
 		? `<div class="cleared-note">✓ ${marks.flag.answered ? "Answered" : "Reviewed"} by ${esc(nameOf(marks.flag.clearedBy))}${marks.flag.clearedAt ? ` · ${esc(fmtTime(marks.flag.clearedAt))}` : ""}</div>`

@@ -31,6 +31,7 @@ function row(a) {
 	// An offline agent has no current model to show.
 	const model = a.state === "offline" ? "" : modelLabel(a.model);
 	const chips = [
+		a.access === "view" ? '<span class="chip" title="Read-only: you can view this agent but not message it">👁</span>' : "",
 		a.flags > 0 ? `<span class="chip flag">⚑ ${a.flags}</span>` : "",
 		a.highlights > 0 ? `<span class="chip star">★ ${a.highlights}</span>` : "",
 		a.bookmarks > 0 ? `<span class="chip" title="Your bookmarks on this agent (Board, Mine tab)">🔖 ${a.bookmarks}</span>` : "",

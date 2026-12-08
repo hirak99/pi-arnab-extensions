@@ -49,7 +49,10 @@ export function renderQuote() {
 export function renderComposer() {
 	const agent = selectedAgent();
 	const input = $("input");
-	const off = !agent || !agent.connected;
+	// An agent the user may only view: nothing can be sent, interrupted or commanded.
+	const readOnly = agent?.access === "view";
+	const off = !agent || !agent.connected || readOnly;
+	$("composer").classList.toggle("readonly", readOnly);
 	input.disabled = off;
 	$("sendbtn").disabled = off;
 	$("stop").disabled = off;
@@ -59,7 +62,7 @@ export function renderComposer() {
 	$("stop").dataset.busy = String(busy);
 	$("stop").setAttribute("aria-disabled", String(!busy));
 	$("stop").title = off ? "Agent is offline" : busy ? "Interrupt the agent (or type /stop)" : agent?.state === "waiting" ? "Nothing to stop: only subagents are running (or type /stop)" : "Nothing to stop (or type /stop)";
-	input.placeholder = !agent ? "Select an agent to start chatting…" : off ? "Agent is offline — messages can't be delivered until it reconnects." : "Message the agent…";
+	input.placeholder = readOnly ? "Read-only: you can view this agent but not message it." : !agent ? "Select an agent to start chatting…" : off ? "Agent is offline — messages can't be delivered until it reconnects." : "Message the agent…";
 	renderQuote();
 }
 
@@ -67,7 +70,7 @@ function submit() {
 	const input = $("input");
 	const text = input.value.trim();
 	const agent = selectedAgent();
-	if (!text || !agent || !agent.connected) return;
+	if (!text || !agent || !agent.connected || agent.access === "view") return;
 	const msg = { type: "send", agentKey: agent.key, text };
 	if (store.quote) {
 		msg.replyToMessageId = store.quote.messageId;
