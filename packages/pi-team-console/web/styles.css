@@ -155,6 +155,8 @@ main { grid-column:2; grid-row:4; display:grid; grid-template-rows:minmax(0,1fr)
 /* Where the compaction limit is set (see limitTick); dark once the fill has passed it, so it stays visible. */
 .bar .tick { position:absolute; top:0; bottom:0; width:2px; margin-left:-1px; background:var(--text); opacity:.4; }
 .bar .tick.past { background:var(--panel); opacity:.55; }
+/* Beyond the limit the bar is hatched: it is the stretch the agent should not reach, because it compacts first. */
+.bar .zone { position:absolute; top:0; bottom:0; right:0; pointer-events:none; background:repeating-linear-gradient(135deg, rgba(15,18,24,.7) 0 1px, transparent 1px 3px); }
 .bar i { display:block; height:100%; background:var(--accent); }
 .bar i.hot { background:var(--flag); } .bar i.crit { background:var(--err); }
 .tabs { grid-column:2 / -1; grid-row:3; display:none; gap:6px; padding:6px 12px; background:var(--panel); border-bottom:1px solid var(--line); }

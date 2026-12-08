@@ -298,7 +298,7 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
 - **Compaction limit** (optional [`pi-compact-at`](../pi-compact-at)): when that
   extension is loaded in an agent, the context popover shows "Compacts at 250,000
   tokens (70,000 to go)", marked "default" when it comes from the default in
-  `pi-compact-at.json`, and the context bar carries a dimmed tick at the limit.
+  `pi-compact-at.json`, and the context bar carries a dimmed tick at the limit, with the stretch beyond it hatched.
   `/compact-at 250k`, `off`, `default` and `global 250k` work from the chat box
   and answer in the extension's own words, as in the terminal. The display
   follows a hand edit of the file within a moment, even for an idle agent. The

@@ -15,7 +15,7 @@ console, the TUI works on its own.
 
 ![The Team Console's context popover: "Compacts at 250,000 tokens (default, 70,000 tokens to go)"](docs/compact-at-popover.webp)
 
-*The Team Console's context popover. The dim tick on the context bar marks the limit.*
+*The Team Console's context popover. The dim tick on the context bar marks the limit; the hatched stretch beyond it is where the agent compacts first.*
 
 ## Use
 
