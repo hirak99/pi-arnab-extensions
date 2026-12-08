@@ -112,6 +112,7 @@ test("team_broadcast resolves team unions and all active agents with durable del
 	}
 
 	const allResult = (await broadcast.execute("call-all", {
+		all: true,
 		text: "All-agent broadcast",
 	})).details;
 	assert.equal(allResult.recipient_count, 4);
@@ -125,8 +126,39 @@ test("team_broadcast resolves team unions and all active agents with durable del
 
 	await assert.rejects(
 		() => broadcast.execute("call-empty", { teams: [], text: "Invalid" }),
-		/teams must be omitted/,
+		/teams must contain at least one team/,
 	);
+	await assert.rejects(
+		() => broadcast.execute("call-no-audience", { text: "Forgot to say who" }),
+		/Say who this is for/,
+	);
+	const inboxSizes = async () => (await Promise.all([dev, dual, ops, unassigned].map((agent) => store.readInbox(agent.agent_id)))).map((m) => m.length);
+	const before = await inboxSizes();
+	await assert.rejects(() => broadcast.execute("call-all-and-teams", { all: true, teams: ["dev"], text: "Contradiction" }), /cannot be combined/);
+	await assert.rejects(() => broadcast.execute("call-empty-agents", { agents: [], text: "Invalid" }), /agents must contain at least one agent id/);
+	await assert.rejects(() => broadcast.execute("call-bad-id", { agents: ["not-a-uuid"], text: "Invalid" }), /must be team agent ids/);
+	assert.deepEqual(await inboxSizes(), before, "a refused call delivers nothing");
+
+	// Named agents: alone, and together with a team.
+	const named = (await broadcast.execute("call-agents", {
+		agents: [ops.agent_id, unassigned.agent_id, ops.agent_id.toUpperCase(), sender.agent_id, inactive.agent_id, "00000000-0000-4000-8000-000000000000"],
+		text: "To a chosen list",
+	})).details;
+	assert.deepEqual(named.deliveries.map((d: { agent_id: string }) => d.agent_id).sort(), [ops.agent_id, unassigned.agent_id].sort(), "listed once each, sender dropped, inactive skipped");
+	assert.equal(named.inactive_count, 1);
+	assert.deepEqual(named.unknown_agent_ids, ["00000000-0000-4000-8000-000000000000"]);
+	assert.deepEqual(named.teams, []);
+	const [opsMessage] = (await store.readInbox(ops.agent_id)).slice(-1);
+	assert.deepEqual(opsMessage?.metadata.agents, ["Ops", "Unassigned", "Inactive"], "the audience names the agents it was for, in the order given");
+	assert.deepEqual(opsMessage?.metadata.teams, []);
+	assert.equal(opsMessage?.metadata.broadcast_id, named.broadcast_id);
+	assert.equal((await store.readInbox(dev.agent_id)).length, before[0], "an agent not listed gets nothing");
+
+	const both = (await broadcast.execute("call-both", { teams: ["dev"], agents: [ops.agent_id, dev.agent_id], text: "Team plus a person" })).details;
+	assert.deepEqual(both.deliveries.map((d: { agent_id: string }) => d.agent_id).sort(), [dev.agent_id, dual.agent_id, ops.agent_id].sort(), "the union, with the agent in both counted once");
+	const [devMessage] = (await store.readInbox(dev.agent_id)).slice(-1);
+	assert.deepEqual(devMessage?.metadata.teams, ["dev"]);
+	assert.deepEqual(devMessage?.metadata.agents, ["Ops", "Dev"]);
 	await assert.rejects(
 		() => broadcast.execute("call-invalid", { teams: ["not a team"], text: "Invalid" }),
 		/team names must match/,

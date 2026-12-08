@@ -149,7 +149,7 @@ process, which is not how team registration is meant to be used.
 | `team_get_self` | Return focused identity, role, instance, and liveness information |
 | `team_list_agents` | Discover agents through focused role/team/liveness summaries; optionally include inactive/archived entries |
 | `team_send_message` | Persist a direct message and deliver a steering/idle-wakeup notification |
-| `team_broadcast` | Deliver durable direct messages to selected team members or all active agents |
+| `team_broadcast` | Deliver durable direct messages to chosen agents, chosen teams, or (`all: true`) every active agent |
 | `team_reply` | Reply to a direct message with automatic recipient resolution and `reply_to` threading |
 | `team_read_messages` | Read the current direct inbox, including broadcasts; inbox reads record receipts |
 | `team_message_status` | Optionally check the read status of a message sent by this agent |
@@ -205,16 +205,30 @@ its Pi UI.
 ### Broadcasts and team membership
 
 `team_broadcast` creates one ordinary direct inbox message per selected active,
-live recipient. Omitting `teams` selects all active agents, including unassigned
-agents. Supplying one or more team slugs selects their union and deduplicates
-agents belonging to multiple teams. The sender is always excluded; inactive or
-stale agents are skipped and counted in the result. An explicit empty team list
-is rejected to prevent an accidental all-agent broadcast.
+live recipient. The audience must always be said, with any of:
+
+- `agents`: a list of team agent ids (as listed by `team_list_agents`);
+- `teams`: a list of team names;
+- `all: true`: every active agent, including unassigned ones.
+
+`agents` and `teams` together select their union, with each agent counted once.
+`all: true` cannot be combined with the others. A call that names no audience is
+refused, and so is an empty list, so a forgotten or mangled parameter can never
+reach everyone. There is no limit on how many agents or teams a call may name.
+The sender is always excluded; inactive or stale agents are skipped and counted
+in the result, and ids that match no registered agent are returned as
+`unknown_agent_ids` while the rest are still sent.
 
 ```text
+team_broadcast(agents=["<ML Engineer 2 id>", "<ML Engineer 3 id>"], text="GPU queue is free after 14:00")
 team_broadcast(teams=["dev", "ops"], text="Please review the deployment plan")
-team_broadcast(text="Status check for every active agent")
+team_broadcast(teams=["ml"], agents=["<DevOps id>"], text="Both of you, please look at this")
+team_broadcast(all=true, text="Status check for every active agent")
 ```
+
+Each recipient's message says who it was for: `Team broadcast from Dev Agent 2
+(<id>) to ml, DevOps Agent, message <id>:`, with the teams first and then the
+names of the agents listed (as they were when sent), or `to all agents`.
 
 Each recipient gets an independent durable message ID and normal read receipt;
 all messages share one `broadcast_id`. The result reports recipient, inactive,

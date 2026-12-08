@@ -8,6 +8,7 @@ import { Type } from "typebox";
 import { sendNativeNotification } from "pi-durable-inbox";
 
 import { TEAM_COMMANDS } from "./commands.ts";
+import { resolveAudience } from "./audience.ts";
 import { InboxDelivery } from "./inbox-delivery.ts";
 import { isTeamMessageId, parseInlineMessageId } from "./message-format.ts";
 import { normalizeTeamNames, TeamStore } from "./store.ts";
@@ -87,6 +88,7 @@ function messageResult(message: TeamMessage) {
 		reply_to: message.metadata.reply_to,
 		broadcast_id: message.metadata.broadcast_id ?? null,
 		teams: message.metadata.teams ?? [],
+		agents: message.metadata.agents ?? [],
 		read_at: message.read_at,
 		body: message.body,
 	};
@@ -500,17 +502,21 @@ export default function teamExtension(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "team_broadcast",
 		label: "Broadcast to team agents",
-		description: "Persist one direct inbox message per selected active agent and deliver native busy/idle notifications. Omit teams to include every active agent, including unassigned agents; otherwise target the union of team members. Sender is excluded, duplicate recipients are deduplicated, and inactive agents are skipped. Supports inline or reference delivery.",
-		promptSnippet: "Broadcast a durable message to selected teams or all active agents",
+		description: "Persist one direct inbox message per selected active agent and deliver native busy/idle notifications. The audience must be said: agents (a list of team agent ids), teams (a list of team names), both (their union), or all: true for every active agent, including unassigned ones; with none of them the call is refused, so a forgotten parameter cannot reach everyone. all: true cannot be combined with the others. Sender is excluded, duplicate recipients are deduplicated, and inactive agents are skipped and counted. Supports inline or reference delivery.",
+		promptSnippet: "Broadcast a durable message to chosen agents, teams, or (all: true) every active agent",
 		promptGuidelines: [
-			"Use team_broadcast only for an intentional group notification. Replies should use team_reply to the sender, never an automatic rebroadcast.",
+			"Use team_broadcast only for an intentional group notification, and name the audience: agents, teams, or all: true. Use all: true only when everyone really needs it. Replies should use team_reply to the sender, never an automatic rebroadcast.",
 			"Receipt alone does not require an acknowledgment; do not generate automatic acknowledgments or broadcast-reply storms.",
 		],
 		executionMode: "sequential",
 		parameters: Type.Object({
-			teams: Type.Optional(Type.Array(Type.String({ description: "Team slug" }), {
-				description: "Optional list of target teams; omit for all active agents. An explicit empty list is invalid.",
+			agents: Type.Optional(Type.Array(Type.String({ description: "Team agent UUID" }), {
+				description: "Agents to send to, by team agent id. Combines with teams (union). An empty list is invalid.",
 			})),
+			teams: Type.Optional(Type.Array(Type.String({ description: "Team slug" }), {
+				description: "Teams to send to. Combines with agents (union). An empty list is invalid.",
+			})),
+			all: Type.Optional(Type.Boolean({ description: "true sends to every active agent, including unassigned ones; cannot be combined with agents or teams" })),
 			text: Type.String({ description: "Broadcast body" }),
 			delivery: Type.Optional(Type.Union([Type.Literal("inline"), Type.Literal("reference")], {
 				description: "inline includes the body in each wake-up; reference sends only metadata and requires inbox reads (default inline)",
@@ -520,16 +526,10 @@ export default function teamExtension(pi: ExtensionAPI) {
 			const self = requireSelf();
 			if (!params.text.trim()) throw new Error("message must not be empty");
 			if (params.text.length > 100_000) throw new Error("message exceeds 100000 characters");
-			const selectedTeams = params.teams === undefined ? undefined : normalizeTeamNames(params.teams);
-			if (selectedTeams?.length === 0) throw new Error("teams must be omitted for an all-agent broadcast or contain at least one team");
-			const candidates = (await store.listAgents(true, false)).filter((agent) => {
-				if (agent.agent_id === self) return false;
-				if (selectedTeams === undefined) return true;
-				return (agent.teams ?? []).some((team) => selectedTeams.includes(team));
-			});
+			const audience = resolveAudience(params, await store.listAgents(true, false), self);
 			const recipients: AgentRegistration[] = [];
 			const inactiveAgentIds: string[] = [];
-			for (const agent of candidates) {
+			for (const agent of audience.candidates) {
 				if (agent.status === "active" && await isLive(agent)) recipients.push(agent);
 				else inactiveAgentIds.push(agent.agent_id);
 			}
@@ -543,7 +543,8 @@ export default function teamExtension(pi: ExtensionAPI) {
 						to: recipient.agent_id,
 						body: params.text,
 						broadcastId,
-						teams: selectedTeams ?? [],
+						teams: audience.teams,
+						...(audience.agentNames.length ? { agents: audience.agentNames } : {}),
 						delivery: params.delivery ?? "inline",
 					});
 					deliveries.push({ agent_id: recipient.agent_id, message_id: message.metadata.id });
@@ -553,12 +554,14 @@ export default function teamExtension(pi: ExtensionAPI) {
 			}
 			return toolResult({
 				broadcast_id: broadcastId,
-				teams: selectedTeams ?? [],
+				teams: audience.teams,
+				agents: audience.agentIds,
 				recipient_count: deliveries.length,
 				inactive_count: inactiveAgentIds.length,
 				failed_count: failedAgentIds.length,
 				deliveries,
 				...(failedAgentIds.length ? { failed_agent_ids: failedAgentIds } : {}),
+				...(audience.unknownAgentIds.length ? { unknown_agent_ids: audience.unknownAgentIds } : {}),
 				persisted: deliveries.length > 0,
 				wake_status: deliveries.length > 0 ? "queued" : "no_recipients",
 			});

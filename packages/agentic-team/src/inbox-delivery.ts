@@ -1,6 +1,6 @@
 import { InboxDelivery as CoreInboxDelivery } from "pi-durable-inbox";
 
-import { formatInlineMessage, isTeamMessageId } from "./message-format.ts";
+import { audienceLabel, formatInlineMessage, isTeamMessageId } from "./message-format.ts";
 import type { TeamStore } from "./store.ts";
 import type { AgentRegistration, TeamMessage } from "./types.ts";
 
@@ -27,14 +27,14 @@ function teamHooks(store: TeamStore) {
 				message.metadata.id,
 				message.body.trimEnd(),
 				message.metadata.reply_to,
-				message.metadata.broadcast_id ? { teams: message.metadata.teams ?? [] } : undefined,
+				message.metadata.broadcast_id ? { teams: message.metadata.teams ?? [], agents: message.metadata.agents ?? [] } : undefined,
 			);
 		},
 		formatReference(sender: AgentRegistration, message: TeamMessage): string {
 			const threading = isTeamMessageId(message.metadata.reply_to) ? ` (in reply to ${message.metadata.reply_to})` : "";
 			const kind = message.metadata.broadcast_id ? "Team broadcast" : "Team message";
 			const audience = message.metadata.broadcast_id
-				? ` to ${message.metadata.teams?.length ? message.metadata.teams.join(", ") : "all agents"}`
+				? ` to ${audienceLabel({ teams: message.metadata.teams ?? [], agents: message.metadata.agents ?? [] })}`
 				: "";
 			return [
 				`${kind} ${message.metadata.id} from ${sender.name}${audience} is waiting in your inbox${threading}.`,

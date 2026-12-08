@@ -125,6 +125,28 @@ test("broadcast delivery labels the audience and preserves reference privacy", a
 	await waitFor(() => nativeMessages.length === 2);
 	assert.match(nativeMessages[1]!, /Team broadcast .* to all agents is waiting in your inbox/);
 	assert.doesNotMatch(nativeMessages[1]!, /BROADCAST PRIVATE BODY/);
+
+	await store.sendDirect({
+		from: sender.agent_id,
+		to: recipient.agent_id,
+		body: "NAMED INLINE",
+		delivery: "inline",
+		broadcastId: randomUUID(),
+		teams: ["dev"],
+		agents: ["Ann", "Bo Lee"],
+	});
+	await store.sendDirect({
+		from: sender.agent_id,
+		to: recipient.agent_id,
+		body: "NAMED PRIVATE",
+		delivery: "reference",
+		broadcastId: randomUUID(),
+		teams: [],
+		agents: ["Ann"],
+	});
+	await waitFor(() => nativeMessages.length === 4);
+	assert.match(nativeMessages[2]!, /Team broadcast from Sender .* to dev, Ann, Bo Lee, message/);
+	assert.match(nativeMessages[3]!, /Team broadcast .* to Ann is waiting in your inbox/);
 });
 
 test("duplicate watcher events deliver a message once", async (t) => {
