@@ -363,7 +363,7 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
     never anyone else's); the bookmarks themselves are on that agent's board, Mine tab.
   - Text tags such as `[Review Needed]` written in an ordinary message are
     just text; only the tools below create flags and highlights.
-- **Board** per agent: All (open items), Flags, Highlights, Mine and Cleared.
+- **Board** per agent (only items for you or for everyone): All (open items), Flags, Highlights, Mine and Cleared.
   Cleared items (a flag marked Reviewed, a removed highlight or bookmark) stay
   on the Cleared tab for 24 hours and are then deleted; open items never expire.
 - Long messages fold (> ~14 lines) unless they are flagged, highlighted,
@@ -448,9 +448,10 @@ one line of at most 100 characters; `details` at most 20,000.
 `to` says who an item is for. With more than one user it is required (user ids,
 or `["all"]` for everyone); with a single user it may be omitted. Items show a
 muted `[Review Needed @arnab @johnny]` line above the card (your own id in
-bold), and count in the sidebar, `⚑ Needs you` and the Flags and Highlights
-tabs only for the people they are addressed to. The All tab also lists items
-for others, labelled "for Johnny".
+bold). The message is in the chat for everyone who can open the agent, but
+those it is not addressed to see it in a muted colour, and it counts in the
+sidebar, `⚑ Needs you` and the board (every tab) only for the people it is
+addressed to. The board is your to-do list, not a log of what others were told.
 
 Clearing is per person. **Reviewed** or **Remove** hides an item from your own
 lists and counts only; other addressees keep theirs. Replying to a review (the

@@ -107,7 +107,10 @@ function addrHtml(marks) {
 
 function botHtml(m, marks, newestId) {
 	const flagSet = marks.flag?.state === "set";
-	const cls = flagSet ? "flag" : marks.highlight ? "star" : marks.flag ? "cleared" : "";
+	// An open flag or a highlight addressed to someone else is shown muted: it is in the chat for everyone to read,
+	// but it is not asking anything of you.
+	const forOthers = (flagSet ? marks.flag : marks.highlight)?.forYou === false;
+	const cls = (flagSet ? "flag" : marks.highlight ? "star" : marks.flag ? "cleared" : "") + (forOthers ? " other" : "");
 	const name = agentLabel(selectedAgent()) || "agent";
 	const head = `<div class="msg bot ${cls}${store.shownMsg === m.id ? " show" : ""}" data-mid="${esc(m.id)}"><span class="avatar bot">🤖</span><div>` + whoHtml(name, m, marks) + addrHtml(marks);
 	if (m.role === "image") {

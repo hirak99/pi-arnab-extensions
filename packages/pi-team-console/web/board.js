@@ -2,6 +2,7 @@
 import { store, send, nameOf, agentLabel, selectedAgent, emit } from "./store.js";
 import { esc, dur, fmtTime, renderInline, renderMarkdown } from "./render.js";
 import { jumpTo, onFeedShown } from "./feed.js";
+import { boardMarks } from "./board-marks.js";
 
 // Cards re-render on every mark or state change; markdown and math are rendered once per text.
 const renderCache = new Map();
@@ -18,17 +19,8 @@ function cached(kind, text) {
 
 const $ = (id) => document.getElementById(id);
 
-function marksFor(tab) {
-	const mine = (m) => m.kind !== "bookmark" || !m.owner || !store.user || m.owner === store.user.id;
-	// Flags and Highlights show what is for you (or everyone); All also shows items addressed to others.
-	const forMe = (m) => m.forYou !== false;
-	const set = (kind) => store.marks.filter((m) => m.kind === kind && m.state === "set" && mine(m) && forMe(m));
-	if (tab === "flags") return set("flag");
-	if (tab === "highlights") return set("highlight");
-	if (tab === "mine") return set("bookmark");
-	if (tab === "cleared") return store.marks.filter((m) => m.state === "cleared" && mine(m));
-	return store.marks.filter((m) => m.state === "set" && mine(m));
-}
+// The board is your to-do list: only what is for you (or everyone), never what is addressed to others.
+const marksFor = (tab) => boardMarks(store.marks, tab, store.user?.id);
 
 export const boardCount = () => ["flags", "highlights", "mine"].reduce((n, t) => n + marksFor(t).length, 0);
 
@@ -45,9 +37,7 @@ function card(m) {
 	const button = off ? "" : m.kind === "flag"
 		? `<button class="btn" data-clear="${esc(m.id)}">✓ Reviewed</button>`
 		: `<button class="btn" data-clear="${esc(m.id)}">Remove</button>`;
-	const names = m.forYou === false && m.to?.length ? m.to.filter((id) => id !== "all").map((id) => nameOf(id)) : [];
-	const forWho = names.length ? `<div class="for">for ${esc(names.join(", "))}</div>` : "";
-	return `<div class="card ${cls}${off ? " off" : ""}"><div class="ct">${icon}<span class="ctt">${cached("i", m.title)}</span></div>${forWho}` +
+	return `<div class="card ${cls}${off ? " off" : ""}"><div class="ct">${icon}<span class="ctt">${cached("i", m.title)}</span></div>` +
 		(m.preview ? `<div class="md cardbody">${cached("b", m.preview)}</div>` : "") + thumb +
 		`<div class="meta"><span>${when}</span><a data-jump="${esc(m.messageId)}">Jump to message</a>${button}</div></div>`;
 }
