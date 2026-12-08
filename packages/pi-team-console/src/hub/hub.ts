@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { WebSocket, WebSocketServer } from "ws";
 
+import { atLeast, levelFor, type AgentRef, type Level } from "../access.ts";
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
 import type { ConsoleConfig, ConsolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
@@ -352,6 +353,9 @@ export class Hub {
 			this.stats.setViewers(this.browsers.size);
 			this.broadcastStats();
 		}
+		// Someone whose access to the open agent was withdrawn stops receiving it at once; the agent list follows.
+		for (const browser of this.browsers) if (browser.openKey && !this.canSee(browser.user.id, browser.openKey)) delete browser.openKey;
+		this.scheduleAgents();
 		for (const id of removed) await this.push?.removeUser(id);
 		for (const id of [...removed, ...passwordChanged]) {
 			await this.sessions.destroyUser(id);
@@ -529,9 +533,10 @@ export class Hub {
 		}
 		if (path.startsWith("/api/push/")) return this.pushApi(path, req, res);
 		if (path.startsWith("/api/image/") && req.method === "GET") {
-			if (!this.authenticate(req)) return this.json(res, 401, { error: "Not signed in" });
+			const viewer = this.authenticate(req);
+			if (!viewer) return this.json(res, 401, { error: "Not signed in" });
 			const image = await this.store.readImage(path.slice("/api/image/".length));
-			if (!image) return this.json(res, 404, { error: "Not found" });
+			if (!image || (image.agentKey && !this.canSee(viewer.id, image.agentKey))) return this.json(res, 404, { error: "Not found" });
 			res.writeHead(200, {
 				"Content-Type": image.mediaType,
 				"Content-Length": image.bytes.length,
@@ -585,7 +590,7 @@ export class Hub {
 		const push = this.push;
 		if (!push) return;
 		const everyone = Object.keys(this.options.config.users);
-		const targets = to.includes("all") ? everyone : to.filter((id) => everyone.includes(id));
+		const targets = (to.includes("all") ? everyone : to.filter((id) => everyone.includes(id))).filter((id) => this.canSee(id, key));
 		const name = this.store.alias(key) || this.registry.get(key)?.name || this.store.knownAgents()[key]?.name || key.slice(0, 8);
 		const label = kind === "flag" ? "review" : "highlight";
 		const payload = JSON.stringify({
@@ -678,11 +683,37 @@ export class Hub {
 
 	// ── agent summaries ────────────────────────────────────────────────────────
 
+	/** What the access rules need to know about an agent: its team agent id and teams, or none if it is not in the registry. */
+	private agentRef(key: string): AgentRef | undefined {
+		const reg = this.registry.get(key);
+		if (reg) return { registryId: reg.registryId, teams: reg.teams };
+		const known = this.store.knownAgents()[key];
+		return known?.registryId ? { registryId: known.registryId, teams: known.teams ?? [] } : undefined;
+	}
+
+	/** The user's level on the agent: none means it does not exist for them. */
+	private levelOf(userId: string, key: string): Level {
+		return levelFor(this.options.config.access, userId, this.agentRef(key), Object.keys(this.options.config.users).length);
+	}
+
+	private canSee(userId: string, key: string): boolean {
+		return atLeast(this.levelOf(userId, key), "view");
+	}
+
+	private canChat(userId: string, key: string): boolean {
+		return atLeast(this.levelOf(userId, key), "chat");
+	}
+
+	/** Ids of the users who may see the agent. */
+	private usersWhoCanSee(key: string): string[] {
+		return Object.keys(this.options.config.users).filter((id) => this.canSee(id, key));
+	}
+
 	private agentKeysFor(user: string): string[] {
 		// Only registered agents are listed; a connected session that is not in the registry stays hidden.
 		const keys = new Set<string>(this.registry.keys());
 		for (const key of Object.keys(this.store.knownAgents())) if (this.store.isPinned(user, key)) keys.add(key);
-		return [...keys].filter(isValidAgentKey);
+		return [...keys].filter(isValidAgentKey).filter((key) => this.canSee(user, key));
 	}
 
 	private async summary(user: string, key: string): Promise<AgentSummary> {
@@ -700,6 +731,7 @@ export class Hub {
 		return {
 			key,
 			name,
+			access: this.canChat(user, key) ? "chat" : "view",
 			...(alias ? { alias } : {}),
 			teams: reg?.teams ?? known?.teams ?? [],
 			...(cwd ? { cwd } : {}),
@@ -766,7 +798,7 @@ export class Hub {
 	}
 
 	private broadcastToViewers(key: string, message: (browser: BrowserConn) => HubToBrowser): void {
-		for (const browser of this.browsers) if (browser.openKey === key) this.send(browser.ws, message(browser));
+		for (const browser of this.browsers) if (browser.openKey === key && this.canSee(browser.user.id, key)) this.send(browser.ws, message(browser));
 	}
 
 	private broadcastMarks(key: string): void {
@@ -981,7 +1013,9 @@ export class Hub {
 			}
 			case "listUsers": {
 				if (typeof message.requestId !== "string") return undefined;
-				const users = Object.entries(this.options.config.users).map(([id, entry]) => ({ id, displayName: entry.displayName }));
+				const users = Object.entries(this.options.config.users)
+					.filter(([id]) => this.canSee(id, key))
+					.map(([id, entry]) => ({ id, displayName: entry.displayName }));
 				this.send(ws, { type: "usersResult", requestId: message.requestId, users });
 				return undefined;
 			}
@@ -1001,7 +1035,7 @@ export class Hub {
 					return undefined;
 				}
 				const filename = typeof message.filename === "string" ? basename(message.filename).slice(0, 120) : undefined;
-				const image = await this.store.saveImage(bytes, mediaType, filename);
+				const image = await this.store.saveImage(bytes, mediaType, filename, key);
 				await this.appendAndBroadcast(key, {
 					role: "image",
 					text: typeof message.caption === "string" ? message.caption.slice(0, 2000) : "",
@@ -1034,6 +1068,12 @@ export class Hub {
 		}
 		const recipients = this.resolveRecipients(request.to);
 		if ("error" in recipients) return fail(recipients.error);
+		const viewers = this.usersWhoCanSee(key);
+		const blocked = recipients.ids.includes("all") ? [] : recipients.ids.filter((id) => !viewers.includes(id));
+		if (blocked.length > 0 || viewers.length === 0) {
+			const who = viewers.length > 0 ? `${blocked.join(", ")} cannot see this agent` : "nobody can see this agent";
+			return fail(`${who}, so the card was not posted${viewers.length > 0 ? `. Users who can: ${viewers.join(", ")} (or ["all"] for all of them)` : ""}.`);
+		}
 
 		const label = request.kind === "flag" ? "[Review Needed]" : "[Highlight]";
 		const details = request.details?.trim();
@@ -1149,7 +1189,7 @@ export class Hub {
 			}
 			case "open": {
 				const key = keyOf(message.agentKey);
-				if (!key) return fail("Unknown agent");
+				if (!key || !this.canSee(user.id, key)) return fail("Unknown agent");
 				browser.openKey = key;
 				const { messages, hasMore } = await this.store.tail(key, HISTORY_PAGE);
 				this.send(browser.ws, { type: "history", agentKey: key, messages, marks: this.store.marksFor(key, user.id), hasMore });
@@ -1157,21 +1197,21 @@ export class Hub {
 			}
 			case "older": {
 				const key = keyOf(message.agentKey);
-				if (!key || typeof message.beforeSeq !== "number") return;
+				if (!key || !this.canSee(user.id, key) || typeof message.beforeSeq !== "number") return;
 				const { messages, hasMore } = await this.store.older(key, message.beforeSeq, OLDER_PAGE);
 				this.send(browser.ws, { type: "history", agentKey: key, messages, marks: this.store.marksFor(key, user.id), hasMore, older: true });
 				return;
 			}
 			case "newer": {
 				const key = keyOf(message.agentKey);
-				if (!key || typeof message.afterSeq !== "number") return;
+				if (!key || !this.canSee(user.id, key) || typeof message.afterSeq !== "number") return;
 				const { messages, hasNewer } = await this.store.newer(key, message.afterSeq, OLDER_PAGE);
 				this.send(browser.ws, { type: "history", agentKey: key, messages, marks: this.store.marksFor(key, user.id), hasMore: false, hasNewer, newer: true });
 				return;
 			}
 			case "around": {
 				const key = keyOf(message.agentKey);
-				if (!key || typeof message.messageId !== "string") return;
+				if (!key || !this.canSee(user.id, key) || typeof message.messageId !== "string") return;
 				const window = await this.store.around(key, message.messageId);
 				if (!window) return fail("That message is no longer in the history.");
 				this.send(browser.ws, { type: "history", agentKey: key, messages: window.messages, marks: this.store.marksFor(key, user.id), hasMore: window.hasMore, hasNewer: window.hasNewer, around: message.messageId });
@@ -1181,6 +1221,8 @@ export class Hub {
 				const key = keyOf(message.agentKey);
 				const text = typeof message.text === "string" ? message.text.trim() : "";
 				if (!key || !text) return;
+				if (!this.canSee(user.id, key)) return fail("Unknown agent");
+				if (!this.canChat(user.id, key)) return fail("You can view this agent but not message it.");
 				if (text.length > MAX_TEXT_CHARS) return fail(`Message too long (max ${MAX_TEXT_CHARS} characters)`);
 				if (!this.registry.has(key)) return fail("Unknown agent");
 				const live = this.live.get(key);
@@ -1211,6 +1253,9 @@ export class Hub {
 				const key = keyOf(message.agentKey);
 				if (!key || typeof message.messageId !== "string") return;
 				if (message.kind !== "bookmark" && message.kind !== "highlight") return;
+				if (!this.canSee(user.id, key)) return fail("Unknown agent");
+				// A bookmark is the viewer's own; a highlight is shared with everyone, so it takes chat.
+				if (message.kind === "highlight" && !this.canChat(user.id, key)) return fail("You can view this agent but not change what is shared on it.");
 				if (message.on) {
 					const target = await this.store.getMessage(key, message.messageId);
 					if (!target) return fail("Message not found");
@@ -1232,34 +1277,38 @@ export class Hub {
 			}
 			case "clearMark": {
 				if (typeof message.markId !== "string") return;
+				const target = this.store.getMark(message.markId);
+				if (!target || !this.canSee(user.id, target.agentKey)) return;
+				// Dismissing an agent's card or one's own bookmark is personal; closing someone's highlight is shared.
+				if (target.by !== "agent" && target.kind !== "bookmark" && !this.canChat(user.id, target.agentKey)) return fail("You can view this agent but not change what is shared on it.");
 				const mark = this.store.clearMark(message.markId, user.id);
 				if (mark) this.broadcastMarks(mark.agentKey);
 				return;
 			}
 			case "pin": {
 				const key = keyOf(message.agentKey);
-				if (!key) return;
+				if (!key || !this.canSee(user.id, key)) return;
 				this.store.setPinned(user.id, key, Boolean(message.on));
 				this.send(browser.ws, await this.agentsMessage(user.id));
 				return;
 			}
 			case "mute": {
 				const key = keyOf(message.agentKey);
-				if (!key) return;
+				if (!key || !this.canSee(user.id, key)) return;
 				this.store.setMuted(user.id, key, Boolean(message.on));
 				this.send(browser.ws, await this.agentsMessage(user.id));
 				return;
 			}
 			case "alias": {
 				const key = keyOf(message.agentKey);
-				if (!key || typeof message.alias !== "string") return;
+				if (!key || typeof message.alias !== "string" || !this.canChat(user.id, key)) return;
 				this.store.setAlias(key, message.alias);
 				this.scheduleAgents();
 				return;
 			}
 			case "read": {
 				const key = keyOf(message.agentKey);
-				if (!key || typeof message.upToSeq !== "number") return;
+				if (!key || typeof message.upToSeq !== "number" || !this.canSee(user.id, key)) return;
 				this.store.setLastRead(user.id, key, message.upToSeq);
 				this.send(browser.ws, await this.agentsMessage(user.id));
 				return;

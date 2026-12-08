@@ -4,7 +4,7 @@ import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import { hashPassword } from "./auth.ts";
-import { ConfigError, DEFAULT_CONFIG, isLoopbackHost, loadConfig, saveConfig, consoleDir, consolePaths } from "./config.ts";
+import { ConfigError, DEFAULT_CONFIG, isLoopbackHost, loadConfig, saveConfig, consoleDir, consolePaths, userIdProblem } from "./config.ts";
 import type { ConsoleConfig } from "./config.ts";
 import { Hub } from "./hub/hub.ts";
 import { teamRegistrySource } from "./hub/registry.ts";
@@ -85,7 +85,6 @@ async function exists(path: string): Promise<boolean> {
 	}
 }
 
-const USER_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
 	let parsed: Parsed;
@@ -101,7 +100,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 			case "init": {
 				if (await exists(paths.config)) throw new ConfigError(`${paths.config} already exists; edit it by hand or use: pi-team-console add-user <id>`);
 				const id = String(parsed.flags.get("user") ?? "admin");
-				if (!USER_ID.test(id)) throw new ConfigError(`user id "${id}" must use letters, digits, ".", "_" or "-"`);
+				const idProblem = userIdProblem(id);
+				if (idProblem) throw new ConfigError(idProblem);
 				const name = String(parsed.flags.get("name") ?? id);
 				const password = await readPassword(parsed, io, id);
 				const config: ConsoleConfig = {
@@ -116,7 +116,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 			}
 			case "add-user": {
 				const id = parsed.positional[0];
-				if (!id || !USER_ID.test(id)) throw new ConfigError("usage: pi-team-console add-user <id> [--name <display name>]");
+				if (!id) throw new ConfigError("usage: pi-team-console add-user <id> [--name <display name>]");
+				const idProblem = userIdProblem(id);
+				if (idProblem) throw new ConfigError(idProblem);
 				const config = await loadConfig(paths.config);
 				const existing = config.users[id];
 				const name = String(parsed.flags.get("name") ?? existing?.displayName ?? id);

@@ -7,6 +7,7 @@ import { join } from "node:path";
 
 import { WebSocket } from "ws";
 
+import type { AccessConfig } from "../src/access.ts";
 import { hashPassword } from "../src/auth.ts";
 import { DEFAULT_CONFIG, consolePaths } from "../src/config.ts";
 import type { ConsoleConfig } from "../src/config.ts";
@@ -32,7 +33,7 @@ export interface Fixture {
 export async function fixture(
 	existingDir?: string,
 	existingRegistry?: { agents: RegistryAgent[] },
-	extra: Partial<HubOptions> & { serverStats?: ConsoleConfig["serverStats"]; push?: ConsoleConfig["push"]; serverName?: string; toolDetails?: boolean; messageDetails?: boolean } = {},
+	extra: Partial<HubOptions> & { access?: AccessConfig; serverStats?: ConsoleConfig["serverStats"]; push?: ConsoleConfig["push"]; serverName?: string; toolDetails?: boolean; messageDetails?: boolean } = {},
 ): Promise<Fixture> {
 	const dir = existingDir ?? (await mkdtemp(join(tmpdir(), "pwu-")));
 	const paths = consolePaths(dir);
@@ -48,12 +49,14 @@ export async function fixture(
 			arnab: { displayName: "Arnab", passwordHash: await hashPassword("arnab-password") },
 			johnny: { displayName: "Johnny", passwordHash: await hashPassword("johnny-password") },
 		},
+		...(extra.access ? { access: extra.access } : {}),
 		history: { maxMessagesPerAgent: 50 },
 		serverStats: extra.serverStats ?? DEFAULT_CONFIG.serverStats,
 		push: extra.push ?? DEFAULT_CONFIG.push,
 		toolDetails: extra.toolDetails ?? DEFAULT_CONFIG.toolDetails,
 		messageDetails: extra.messageDetails ?? DEFAULT_CONFIG.messageDetails,
 	};
+	delete extra.access;
 	delete extra.serverStats;
 	delete extra.push;
 	delete extra.serverName;

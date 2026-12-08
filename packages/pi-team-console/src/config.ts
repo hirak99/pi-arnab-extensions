@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { AccessError, DEFAULT_ACCESS, isEmptyAccess, parseAccess, type AccessConfig } from "./access.ts";
 import { STAT_LIMITS } from "./protocol.ts";
 
 export interface ConsoleUser {
@@ -39,6 +40,8 @@ export interface ConsoleConfig {
 		secure: boolean;
 	};
 	users: Record<string, ConsoleUser>;
+	/** Who may see and talk to which agent; see access.ts. Empty means everyone may chat with every team agent. */
+	access: AccessConfig;
 	history: { maxMessagesPerAgent: number };
 	/** Server stats shown to every user; see the README. Empty by default. */
 	serverStats: { sources: StatSourceConfig[] };
@@ -56,6 +59,7 @@ export interface ConsoleConfig {
 export const DEFAULT_CONFIG: ConsoleConfig = {
 	server: { name: "Pi Team", host: "127.0.0.1", port: 8787, secure: false },
 	users: {},
+	access: DEFAULT_ACCESS,
 	history: { maxMessagesPerAgent: 2000 },
 	serverStats: { sources: [] },
 	push: { subject: "mailto:pi-team-console@example.invalid", silent: true },
@@ -112,6 +116,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const USER_ID = /^[A-Za-z0-9._-]{1,64}$/;
+/** Names that mean something else where users are named: `to: ["all"]` on a card is everyone. */
+const RESERVED_USER_IDS = ["all"];
+
+/** The problem with a user id, or undefined when it is fine. */
+export function userIdProblem(id: string): string | undefined {
+	if (!USER_ID.test(id)) return `user id "${id}" must use letters, digits, ".", "_" or "-" (max 64)`;
+	if (RESERVED_USER_IDS.includes(id.toLowerCase())) return `user id "${id}" is reserved (cards use it to mean everyone)`;
+	return undefined;
+}
 
 /** Validates untrusted JSON and fills defaults. Throws ConfigError with a precise message. */
 export function parseConfig(raw: unknown): ConsoleConfig {
@@ -136,7 +149,8 @@ export function parseConfig(raw: unknown): ConsoleConfig {
 	if (!isRecord(usersRaw)) throw new ConfigError("users must be an object");
 	const users: Record<string, ConsoleUser> = {};
 	for (const [id, value] of Object.entries(usersRaw)) {
-		if (!USER_ID.test(id)) throw new ConfigError(`user id "${id}" must use letters, digits, ".", "_" or "-" (max 64)`);
+		const idProblem = userIdProblem(id);
+		if (idProblem) throw new ConfigError(idProblem);
 		if (!isRecord(value)) throw new ConfigError(`users.${id} must be an object`);
 		const displayName = value.displayName ?? id;
 		if (typeof displayName !== "string" || !displayName.trim() || displayName.length > 64) {
@@ -154,7 +168,14 @@ export function parseConfig(raw: unknown): ConsoleConfig {
 	if (typeof max !== "number" || !Number.isInteger(max) || max < 50 || max > 100_000) {
 		throw new ConfigError("history.maxMessagesPerAgent must be an integer from 50 to 100000");
 	}
-	return { server: { name: name.trim(), host: host.trim(), port, secure }, users, history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push), toolDetails: parseToolDetails(raw.toolDetails), messageDetails: parseSwitch("messageDetails", raw.messageDetails, DEFAULT_CONFIG.messageDetails) };
+	let access: AccessConfig;
+	try {
+		access = parseAccess(raw.access, Object.keys(users));
+	} catch (error) {
+		if (error instanceof AccessError) throw new ConfigError(error.message);
+		throw error;
+	}
+	return { server: { name: name.trim(), host: host.trim(), port, secure }, users, access, history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push), toolDetails: parseToolDetails(raw.toolDetails), messageDetails: parseSwitch("messageDetails", raw.messageDetails, DEFAULT_CONFIG.messageDetails) };
 }
 
 function parseSwitch(name: string, raw: unknown, fallback: boolean): boolean {
@@ -254,7 +275,10 @@ export async function loadConfig(path: string): Promise<ConsoleConfig> {
 export async function saveConfig(path: string, config: ConsoleConfig): Promise<void> {
 	await mkdir(join(path, ".."), { recursive: true, mode: 0o700 });
 	const temp = `${path}.${process.pid}.tmp`;
-	await writeFile(temp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+	// An empty access section is the default; leave it out of the file.
+	const { access, ...rest } = config;
+	const written = isEmptyAccess(access) ? rest : config;
+	await writeFile(temp, `${JSON.stringify(written, null, 2)}\n`, { mode: 0o600 });
 	await chmod(temp, 0o600);
 	await rename(temp, path);
 }

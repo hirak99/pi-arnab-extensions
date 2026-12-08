@@ -254,6 +254,8 @@ export interface AgentSummary {
 	teams: string[];
 	cwd?: string;
 	registryId?: string;
+	/** What this user may do with the agent: read it (view) or also talk to it (chat). Agents they may not see are never listed. */
+	access: "view" | "chat";
 	state: AgentState;
 	/** True while the bridge is connected, i.e. the chat can reach the agent. */
 	connected: boolean;

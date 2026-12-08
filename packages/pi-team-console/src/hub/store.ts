@@ -671,19 +671,20 @@ export class HubStore {
 
 	// ── images ─────────────────────────────────────────────────────────────────
 
-	async saveImage(bytes: Buffer, mediaType: string, filename?: string): Promise<ImageRef> {
+	/** `agentKey` is kept beside the image so who may fetch it follows who may see that agent. */
+	async saveImage(bytes: Buffer, mediaType: string, filename?: string, agentKey?: string): Promise<ImageRef> {
 		const id = randomUUID();
 		await mkdir(this.paths.images, { recursive: true, mode: 0o700 });
 		await writeFile(join(this.paths.images, id), bytes, { mode: 0o600 });
-		await writeFile(join(this.paths.images, `${id}.json`), JSON.stringify({ mediaType, filename }), { mode: 0o600 });
+		await writeFile(join(this.paths.images, `${id}.json`), JSON.stringify({ mediaType, filename, ...(agentKey ? { agentKey } : {}) }), { mode: 0o600 });
 		return { id, mediaType, ...(filename ? { filename } : {}), bytes: bytes.length };
 	}
 
-	async readImage(id: string): Promise<{ bytes: Buffer; mediaType: string } | undefined> {
+	async readImage(id: string): Promise<{ bytes: Buffer; mediaType: string; agentKey?: string } | undefined> {
 		if (!/^[0-9a-f-]{36}$/.test(id)) return undefined;
 		try {
-			const meta = JSON.parse(await readFile(join(this.paths.images, `${id}.json`), "utf8")) as { mediaType: string };
-			return { bytes: await readFile(join(this.paths.images, id)), mediaType: meta.mediaType };
+			const meta = JSON.parse(await readFile(join(this.paths.images, `${id}.json`), "utf8")) as { mediaType: string; agentKey?: string };
+			return { bytes: await readFile(join(this.paths.images, id)), mediaType: meta.mediaType, ...(typeof meta.agentKey === "string" ? { agentKey: meta.agentKey } : {}) };
 		} catch {
 			return undefined;
 		}

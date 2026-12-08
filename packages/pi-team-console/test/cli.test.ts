@@ -95,3 +95,25 @@ test("flags parse in both --key value and --key=value forms", () => {
 	assert.equal(parsed.flags.get("name"), "Bob B");
 	assert.equal(parsed.flags.get("password-stdin"), true);
 });
+
+test("add-user and init refuse the reserved id 'all', and add-user keeps the access section", async () => {
+	await withDir(async (dir) => {
+		const first = io(dir, ["correct-horse-battery", "correct-horse-battery"]);
+		assert.equal(await runCli(["init", "--user", "all"], first), 1);
+		assert.match(first.stderr.join(""), /reserved/);
+
+		assert.equal(await runCli(["init", "--user", "arnab", "--password-stdin"], io(dir, [], "arnab-password-9\n")), 0);
+		const path = join(dir, "config.json");
+		const config = JSON.parse(await readFile(path, "utf8"));
+		await (await import("node:fs/promises")).writeFile(path, JSON.stringify({ ...config, access: { users: { arnab: { agents: "view" } } } }));
+
+		const refused = io(dir);
+		assert.equal(await runCli(["add-user", "all", "--password-stdin"], refused), 1);
+		assert.match(refused.stderr.join(""), /reserved/);
+
+		assert.equal(await runCli(["add-user", "sam", "--password-stdin"], io(dir, [], "sam-password-9\n")), 0);
+		const after = JSON.parse(await readFile(path, "utf8"));
+		assert.deepEqual(after.access, { default: {}, users: { arnab: { agents: "view" } } }, "the access section survives a user being added");
+		assert.ok(after.users.sam);
+	});
+});
