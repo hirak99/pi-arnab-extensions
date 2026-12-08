@@ -147,7 +147,7 @@ process, which is not how team registration is meant to be used.
 | `team_update` | Partially update this agent's name, duties, or full replacement team list without changing identity |
 | `team_get_self_uuid` | Return this agent's persistent team UUID |
 | `team_get_self` | Return focused identity, role, instance, and liveness information |
-| `team_list_agents` | Discover agents through focused role/team/liveness summaries; optionally include inactive/archived entries |
+| `team_list_agents` | Discover agents through focused role/team/liveness summaries; optionally only the members of given `teams`, and optionally include inactive/archived entries |
 | `team_send_message` | Persist a direct message and deliver a steering/idle-wakeup notification |
 | `team_broadcast` | Deliver durable direct messages to chosen agents, chosen teams, or (`all: true`) every active agent |
 | `team_reply` | Reply to a direct message with automatic recipient resolution and `reply_to` threading |
@@ -225,6 +225,10 @@ team_broadcast(teams=["dev", "ops"], text="Please review the deployment plan")
 team_broadcast(teams=["ml"], agents=["<DevOps id>"], text="Both of you, please look at this")
 team_broadcast(all=true, text="Status check for every active agent")
 ```
+
+To see who a team broadcast would reach, list the team first:
+`team_list_agents(teams=["ml"])` returns the members of any of the given teams
+(an empty list is rejected; a team with no members gives an empty result).
 
 Each recipient's message says who it was for: `Team broadcast from Dev Agent 2
 (<id>) to ml, DevOps Agent, message <id>:`, with the teams first and then the

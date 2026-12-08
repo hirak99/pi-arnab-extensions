@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { resolveAudience } from "../src/audience.ts";
+import { agentsInTeams, resolveAudience } from "../src/audience.ts";
 import { audienceLabel, formatInlineMessage, parseInlineMessageId } from "../src/message-format.ts";
 import type { AgentRegistration } from "../src/types.ts";
 
@@ -48,4 +48,13 @@ test("the header names the teams, then the agents, or all agents", () => {
 	const text = formatInlineMessage("Me", id(1), id(7), "hi", null, { teams: [], agents: ["Ann", "Bo Lee"] });
 	assert.match(text, /^Team broadcast from Me \(.+\) to Ann, Bo Lee, message /);
 	assert.equal(parseInlineMessageId(text), id(7), "the delivery header still parses with named agents");
+});
+
+test("agentsInTeams lists the members of any given team once, and rejects an empty list", () => {
+	const names = (teams: string[]) => agentsInTeams(registered, teams).map((a) => a.name);
+	assert.deepEqual(names(["dev"]), ["Me", "Ann"]);
+	assert.deepEqual(names(["ml", "dev"]), ["Me", "Ann", "Bo  Lee"], "registry order, each once");
+	assert.deepEqual(names(["nothing"]), []);
+	assert.throws(() => names([]), /teams must contain at least one team/);
+	assert.throws(() => names(["Bad Team"]), /team names must match/);
 });

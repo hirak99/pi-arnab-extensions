@@ -8,7 +8,7 @@ import { Type } from "typebox";
 import { sendNativeNotification } from "pi-durable-inbox";
 
 import { TEAM_COMMANDS } from "./commands.ts";
-import { resolveAudience } from "./audience.ts";
+import { agentsInTeams, resolveAudience } from "./audience.ts";
 import { InboxDelivery } from "./inbox-delivery.ts";
 import { isTeamMessageId, parseInlineMessageId } from "./message-format.ts";
 import { normalizeTeamNames, TeamStore } from "./store.ts";
@@ -436,14 +436,18 @@ export default function teamExtension(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "team_list_agents",
 		label: "List team agents",
-		description: "List registered team agents, explicitly mark this session's entry, and distinguish live, stale, inactive, and archived entries.",
-		promptSnippet: "Discover other registered team agents",
+		description: "List registered team agents, explicitly mark this session's entry, and distinguish live, stale, inactive, and archived entries. Optionally list only the members of the given teams (any of them); a team with no members gives an empty list.",
+		promptSnippet: "Discover other registered team agents, optionally only those in given teams",
 		parameters: Type.Object({
+			teams: Type.Optional(Type.Array(Type.String({ description: "Team slug" }), {
+				description: "Only agents in any of these teams. Omit to list every agent. An empty list is invalid.",
+			})),
 			include_inactive: Type.Optional(Type.Boolean()),
 			include_archived: Type.Optional(Type.Boolean()),
 		}),
 		async execute(_toolCallId, params) {
-			const agents = await store.listAgents(params.include_inactive ?? false, params.include_archived ?? false);
+			const everyone = await store.listAgents(params.include_inactive ?? false, params.include_archived ?? false);
+			const agents = params.teams === undefined ? everyone : agentsInTeams(everyone, params.teams);
 			return toolResult({
 				agents: (await Promise.all(agents.map(withLiveness))).map(agentSummary),
 			});

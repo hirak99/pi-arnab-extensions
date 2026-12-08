@@ -23,6 +23,16 @@ export interface Audience {
 }
 
 /**
+ * The agents belonging to any of the given teams (a union, each agent once, in the order given). An empty list is an
+ * error rather than "nobody" or "everyone", like in a broadcast; a team nobody belongs to simply matches no one.
+ */
+export function agentsInTeams<T extends { teams?: string[] | undefined }>(agents: readonly T[], teams: readonly string[]): T[] {
+	if (teams.length === 0) throw new Error("teams must contain at least one team; omit it to list every agent");
+	const wanted = normalizeTeamNames(teams);
+	return agents.filter((agent) => (agent.teams ?? []).some((team) => wanted.includes(team)));
+}
+
+/**
  * Works out who a broadcast is for. The audience must be said: `all: true`, `teams`, `agents`, or teams and agents
  * together (their union). Saying nothing is an error, never everyone, so a forgotten or mangled parameter cannot
  * reach the whole team. `all` excludes the others, and an empty list is an error rather than "nobody" or "everyone".

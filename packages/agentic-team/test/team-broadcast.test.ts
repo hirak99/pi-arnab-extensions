@@ -139,6 +139,16 @@ test("team_broadcast resolves team unions and all active agents with durable del
 	await assert.rejects(() => broadcast.execute("call-bad-id", { agents: ["not-a-uuid"], text: "Invalid" }), /must be team agent ids/);
 	assert.deepEqual(await inboxSizes(), before, "a refused call delivers nothing");
 
+	// Listing by team.
+	const listed = async (params: object) => ((await tools.get("team_list_agents").execute("list", params)).details.agents as Array<{ name: string }>).map((a) => a.name).sort();
+	assert.deepEqual(await listed({ teams: ["dev"] }), ["Dev", "Dual"], "members of one team; the inactive member is not listed");
+	assert.deepEqual(await listed({ teams: ["dev", "ops"] }), ["Dev", "Dual", "Ops"], "a union, with Dual (in both) once");
+	assert.deepEqual(await listed({ teams: ["dev"], include_inactive: true }), ["Dev", "Dual", "Inactive"]);
+	assert.deepEqual(await listed({ teams: ["nobody-here"] }), [], "a team without members is an empty list, not an error");
+	assert.deepEqual(await listed({}), ["Dev", "Dual", "Ops", "Sender", "Unassigned"], "no teams: everyone active, as before");
+	await assert.rejects(() => tools.get("team_list_agents").execute("list", { teams: [] }), /teams must contain at least one team/);
+	await assert.rejects(() => tools.get("team_list_agents").execute("list", { teams: ["Not A Team"] }), /team names must match/);
+
 	// Named agents: alone, and together with a team.
 	const named = (await broadcast.execute("call-agents", {
 		agents: [ops.agent_id, unassigned.agent_id, ops.agent_id.toUpperCase(), sender.agent_id, inactive.agent_id, "00000000-0000-4000-8000-000000000000"],
