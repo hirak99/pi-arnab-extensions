@@ -179,8 +179,8 @@ exception: their text is shown (cut to 700 characters), and the chip reads
 `📨 → <agent name>`, with the recipient's id replaced by the agent's name in
 the panel (ids the registry does not know stay as they are). A reply learns
 its recipient from the tool result when it finishes, so its chip starts as
-`📨 ↩ reply` and becomes `📨 → <agent name>`; a broadcast chip lists its teams
-(`📨 → dev, ml`). That scrubbing is best effort, not a guarantee. To stop commands being shown
+`📨 ↩ reply` and becomes `📨 → <agent name>`; a broadcast chip lists its teams and the names of the agents it went to
+(`📨 → dev, ml, Dev Agent 1`, or `📨 → everyone` for `all: true`). That scrubbing is best effort, not a guarantee. To stop commands being shown
 at all, set `"toolDetails": false`; chips then still show their state. Chips
 recorded before this existed stay plain.
 

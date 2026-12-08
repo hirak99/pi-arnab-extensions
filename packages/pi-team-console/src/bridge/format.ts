@@ -33,7 +33,10 @@ export function toolLabel(toolName: string, args: unknown): string {
 			return "📨 ↩ reply";
 		case "team_broadcast": {
 			const teams = Array.isArray(record.teams) ? record.teams.filter((team): team is string => typeof team === "string").map((team) => team.slice(0, 30)) : [];
-			return `📨 → ${teams.length ? teams.slice(0, 6).join(", ") : "everyone"}`;
+			// Agents are named by the hub, which knows the registry; here only how many.
+			const agents = Array.isArray(record.agents) ? record.agents.filter((id) => typeof id === "string").length : 0;
+			const parts = [...teams.slice(0, 6), ...(agents ? [`${agents} agent${agents === 1 ? "" : "s"}`] : [])];
+			return `📨 → ${parts.length ? parts.join(", ") : record.all === true ? "everyone" : "broadcast"}`;
 		}
 		default:
 			return `⚙️ ${toolName}`;

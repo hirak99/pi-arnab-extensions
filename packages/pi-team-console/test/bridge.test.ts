@@ -43,7 +43,10 @@ test("tool chips show paths but never commands or output", () => {
 	assert.equal(toolLabel("team_send_message", { to: "x", text: "secret" }), "📨 team message", "the hub names the recipient");
 	assert.equal(toolLabel("team_reply", { reply_to: "m", text: "secret" }), "📨 ↩ reply", "learned from the result");
 	assert.equal(toolLabel("team_broadcast", { teams: ["dev", "ml"], text: "secret" }), "📨 → dev, ml");
-	assert.equal(toolLabel("team_broadcast", { text: "secret" }), "📨 → everyone");
+	assert.equal(toolLabel("team_broadcast", { all: true, text: "secret" }), "📨 → everyone");
+	assert.equal(toolLabel("team_broadcast", { text: "secret" }), "📨 → broadcast", "no audience: the call is refused, so it is not called everyone");
+	assert.equal(toolLabel("team_broadcast", { agents: ["a", "b"], text: "x" }), "📨 → 2 agents");
+	assert.equal(toolLabel("team_broadcast", { teams: ["dev"], agents: ["a"], text: "x" }), "📨 → dev, 1 agent");
 	assert.equal(toolLabel("team_broadcast", { teams: ["a", 1, null, "b"] }), "📨 → a, b");
 	assert.equal(customNoteText("team-message", { senderName: "Dev Agent", status: "ok", secret: "x" }), "🔔 team-message · Dev Agent · ok");
 });

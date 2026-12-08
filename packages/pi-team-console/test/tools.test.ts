@@ -142,6 +142,26 @@ test("the bridge shows a team message's recipient and text, and a short list of 
 	assert.match(toolDetail("x", { teams: Array.from({ length: 30 }, (_, i) => `team-${i}`) }) ?? "", /teams: \(30 items\)/, "long lists only by size");
 });
 
+test("a broadcast chip names the agents it went to, next to its teams", async () => {
+	const fx = await fixture();
+	try {
+		const ids = ["6259e1f1-4d47-4b46-b166-e8eeba132156", "a0e6fad8-8783-4b33-a7cf-33e2f6be612b"];
+		fx.registry.agents.push(
+			{ sessionId: "01a1f8f8-0000-7000-8000-00000000d001", registryId: ids[0] as string, name: "Dev Agent 1", teams: ["dev"], cwd: "/work/dev", status: "active" },
+			{ sessionId: "01a1f8f8-0000-7000-8000-00000000d002", registryId: ids[1] as string, name: "ML Engineer 2", teams: ["ml"], cwd: "/work/ml", status: "active" },
+		);
+		await fx.hub.syncRegistry();
+		const browser = await viewing(fx);
+		const bridge = await openBridge(fx, KEY);
+		bridge.send({ type: "tool", label: "📨 → ops, 2 agents", toolCallId: "b1", toolName: "team_broadcast", detail: `teams: ["ops"]\nagents: ${JSON.stringify(ids)}\n\nHi` } satisfies BridgeToHub);
+		const chip = await browser.waitFor(toolMsg);
+		assert.equal(chip.message.text, "📨 → ops, Dev Agent 1, ML Engineer 2");
+		assert.equal(chip.message.tool?.detail, "teams: [\"ops\"]\nagents: [Dev Agent 1 (6259e1f1),ML Engineer 2 (a0e6fad8)]\n\nHi");
+	} finally {
+		await fx.cleanup();
+	}
+});
+
 test("a team message chip names its recipient, and ids the registry does not know stay as they are", async () => {
 	const fx = await fixture();
 	try {

@@ -1004,6 +1004,11 @@ export class Hub {
 					tool = { callId, name: name || "tool", state: "running", ...(detail ? { detail } : {}) };
 					// A team message names who it went to, right on the chip.
 					if (name === "team_send_message" && named.names.length === 1) label = `📨 → ${named.names[0]}`;
+					// A broadcast to chosen agents: the bridge only counted them ("2 agents"); the names replace the count.
+					if (name === "team_broadcast" && named.names.length) {
+						const shown = named.names.slice(0, 4).join(", ") + (named.names.length > 4 ? ` +${named.names.length - 4}` : "");
+						label = label.replace(/\d+ agents?$/, shown);
+					}
 				}
 				await this.appendAndBroadcast(key, { role: "tool", text: label.slice(0, 300), ...(tool ? { tool } : {}) });
 				return undefined;
