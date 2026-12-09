@@ -183,6 +183,7 @@ function fakeCtx(cwd: string, abort: () => void = () => undefined) {
 				{ provider: "anthropic", id: "opus", name: "Opus" },
 			],
 			find: (provider: string, id: string) => ({ provider, id }),
+			refresh: async () => ({ aborted: false, errors: new Map<string, Error>() }),
 		},
 		sessionManager: { getSessionId: () => KEY },
 		getContextUsage: (): { tokens: number | null; contextWindow: number; percent: number | null } => ({ tokens: 100, contextWindow: 1000, percent: 10 }),
@@ -385,6 +386,52 @@ test("slash commands are handled by the bridge and never reach the model", async
 		await browser.waitFor(messageWith("/home/me/file.txt is broken"));
 	});
 	assert.equal(aborted, 1);
+});
+
+test("web model commands refresh before listing and retry only an unknown model before switching", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		let refreshes = 0;
+		const models = ctx.modelRegistry.getAvailable();
+		ctx.modelRegistry.getAvailable = () => models;
+		ctx.modelRegistry.refresh = async () => {
+			refreshes++;
+			models.push({ provider: "test", id: `new-model-${refreshes}`, name: `New Model ${refreshes}` });
+			return { aborted: false, errors: new Map() };
+		};
+		const send = (text: string) => browser.send({ type: "send", agentKey: KEY, text });
+
+		send("/model list new-model-1");
+		await browser.waitFor(messageWith("• test/new-model-1 (New Model 1)"));
+		send("/model opus");
+		await browser.waitFor(messageWith("✅ Model set to anthropic/opus for this session."));
+		assert.equal(refreshes, 1, "a known model does not trigger a refresh");
+		send("/model test/new-model-2");
+		await browser.waitFor(messageWith("✅ Model set to test/new-model-2 for this session."));
+		assert.equal(refreshes, 2, "an unknown query is retried exactly once");
+		assert.deepEqual(fake.modelCalls, ["anthropic/opus", "test/new-model-2"]);
+
+		ctx.modelRegistry.refresh = async () => { throw new Error("private provider diagnostic"); };
+		send("/model list sonnet");
+		await browser.waitFor(messageWith("Could not fully refresh the model catalog; results may be cached.\n▶ anthropic/sonnet (Sonnet)"));
+		send("/model list absent");
+		await browser.waitFor(messageWith("Could not fully refresh the model catalog; results may be cached.\nNo models match `absent`."));
+		assert.equal(fake.sent.length, 0);
+	});
+});
+
+test("a model switch does not interrupt a turn started during the refresh", { timeout: 5000 }, async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		const models = ctx.modelRegistry.getAvailable();
+		ctx.modelRegistry.getAvailable = () => models;
+		ctx.modelRegistry.refresh = async () => {
+			models.push({ provider: "test", id: "new-model", name: "New Model" });
+			await fake.fire("agent_start", {}, ctx);
+			return { aborted: false, errors: new Map() };
+		};
+		browser.send({ type: "send", agentKey: KEY, text: "/model test/new-model" });
+		await browser.waitFor((m) => m.type === "message" && m.message.role === "note" && m.message.text.startsWith("⏳ The agent is busy"));
+		assert.deepEqual(fake.modelCalls, []);
+	});
 });
 
 test("/reload dispatches the internal command, and the next runtime acknowledges after reconnecting", async () => {

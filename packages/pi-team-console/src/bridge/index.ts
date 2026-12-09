@@ -16,6 +16,7 @@ import { STATUS_ITEMS_MAX } from "../protocol.ts";
 import { TaskReader, taskFileCandidates } from "./tasks.ts";
 import type { AgentStatus, PromptFromWeb, StatusItem, TaskItem } from "../protocol.ts";
 import { BridgeClient } from "./client.ts";
+import { createModelCatalogRefresher } from "./model-catalog.ts";
 import { renderCallText, renderResultText } from "./render.ts";
 import type { Style, WebTool } from "./render.ts";
 import { classifyForeignUserText, customNoteText, formatLimit, formatWebPrompt, noteBody, toolDetail, toolLabel } from "./format.ts";
@@ -110,6 +111,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	let tasksDone = 0;
 	let taskItems: TaskItem[] = [];
 	const taskReader = new TaskReader();
+	const refreshModelCatalog = createModelCatalogRefresher();
 	let reloadPending = false;
 	let epoch = 0;
 	/** Texts we injected from the web, so message_end does not echo them back as terminal input. */
@@ -499,13 +501,15 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	}
 
 	async function runControl(text: string): Promise<void> {
+		const commandClient = client;
 		let reply: string;
 		try {
 			reply = await runControlMessage(text, buildControlEnv(), [...WEB_COMMANDS, compactAtCommand], "/");
 		} catch (error) {
 			reply = `❌ Command failed: ${error instanceof Error ? error.message : String(error)}`;
 		}
-		client?.send({ type: "message", role: "note", text: reply });
+		if (!commandClient || client !== commandClient) return;
+		commandClient.send({ type: "message", role: "note", text: reply });
 		pushStatus();
 	}
 
@@ -526,6 +530,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	};
 
 	function buildControlEnv(): ControlEnv {
+		const commandClient = client;
 		const ctx = ctxRef;
 		if (!ctx) throw new Error("the session is not ready yet; try again in a moment");
 		return {
@@ -539,7 +544,9 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 					id: m.id,
 					...(m.name !== undefined ? { name: m.name } : {}),
 				})),
+			refreshModels: () => refreshModelCatalog(ctx.modelRegistry),
 			setModel: async (m) => {
+				if (client !== commandClient) throw new Error("the session changed; retry the model command");
 				const found = ctx.modelRegistry.find(m.provider, m.id);
 				if (!found) throw new Error(`model ${m.ref} is no longer available`);
 				return pi.setModel(found);

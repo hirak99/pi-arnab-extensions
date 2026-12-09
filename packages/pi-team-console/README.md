@@ -468,6 +468,11 @@ turn), `/compact-at [250k|off|default|global 250k]` (only for agents with `pi-co
 `/command` is rejected. Paths such as `/home/me/x` and messages with a leading
 space are ordinary text. Discord keeps its `!` commands.
 
+`/model list [filter]` refreshes the selected agent’s model catalog before
+listing it. If the refresh fails or times out, the reply warns that the results
+may be cached. `/model <name>` retries a missing model once after refreshing;
+switching to a model already in the catalog does not refresh.
+
 ## Running the hub as a service
 
 ```ini

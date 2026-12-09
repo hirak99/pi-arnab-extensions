@@ -33,6 +33,8 @@ export interface ControlEnv {
   statusLines(): string[];
   currentModel(): string | undefined;
   availableModels(): ControlModel[];
+  /** Optional catalog refresh; false means the available snapshot may be stale. */
+  refreshModels?(): Promise<boolean>;
   setModel(model: ControlModel): Promise<boolean>;
   currentThinking(): string;
   /** Applies a level and returns the level actually in effect (it may be clamped). */
@@ -84,7 +86,7 @@ export function resolveModel(
   models: readonly ControlModel[],
   query: string,
   listCommand = "!model list",
-): { model: ControlModel } | { error: string } {
+): { model: ControlModel } | { error: string; missing?: true } {
   const q = query.trim().toLowerCase();
   if (!q) return { error: `Specify a model name; see \`${listCommand}\`.` };
 
@@ -97,7 +99,7 @@ export function resolveModel(
   const pool = exactId.length > 1 ? exactId : models;
   const partial = pool.filter((m) => `${m.ref} ${m.name ?? ""}`.toLowerCase().includes(q));
   if (partial[0] && partial.length === 1) return { model: partial[0] };
-  if (partial.length === 0) return { error: `No model matches \`${query.trim()}\`; see \`${listCommand}\`.` };
+  if (partial.length === 0) return { error: `No model matches \`${query.trim()}\`; see \`${listCommand}\`.`, missing: true };
 
   const shown = partial.slice(0, MAX_AMBIGUOUS_MATCHES).map((m) => `• ${m.ref}`);
   const more = partial.length - shown.length;
@@ -137,24 +139,37 @@ export function createControlCommands(o: ControlOptions = DISCORD_CONTROL_OPTION
     description: "Show, list, or switch the model for this session",
     async run(args, env) {
       const trimmed = args.trim();
-      const current = env.currentModel();
-      if (!trimmed) return `Model: ${current ?? "none selected"}`;
+      if (!trimmed) return `Model: ${env.currentModel() ?? "none selected"}`;
 
+      const listCommand = `${p}model list`;
+      const refreshWarning = "Could not fully refresh the model catalog; results may be cached.";
       const [first = "", ...rest] = trimmed.split(/\s+/);
       if (first.toLowerCase() === "list") {
+        const refreshed = await env.refreshModels?.();
         const filter = rest.join(" ").trim().toLowerCase();
         const models = env
           .availableModels()
           .filter((m) => !filter || `${m.ref} ${m.name ?? ""}`.toLowerCase().includes(filter));
-        if (models.length === 0) return filter ? `No models match \`${filter}\`.` : "No models are available.";
-        const lines = models.map((m) => `${m.ref === current ? "▶" : "•"} ${modelLabel(m)}`);
-        return clipLines(lines, (hidden) => `…and ${hidden} more; narrow with \`!model list <filter>\`.`);
+        const current = env.currentModel();
+        const lines = models.length > 0
+          ? models.map((m) => `${m.ref === current ? "▶" : "•"} ${modelLabel(m)}`)
+          : [filter ? `No models match \`${filter}\`.` : "No models are available."];
+        if (refreshed === false) lines.unshift(refreshWarning);
+        if (models.length === 0) return clip(lines.join("\n"));
+        return clipLines(lines, (hidden) => `…and ${hidden} more; narrow with \`${listCommand} <filter>\`.`);
       }
 
-      if (env.isBusy()) return "⏳ The agent is busy; send `${p}${o.interrupt}` to interrupt first, then change the model.";
-      const resolved = resolveModel(env.availableModels(), trimmed, `${p}model list`);
-      if ("error" in resolved) return `❌ ${resolved.error}`;
-      if (resolved.model.ref === current) return `Already using ${resolved.model.ref}.`;
+      const busyReply = `⏳ The agent is busy; send \`${p}${o.interrupt}\` to interrupt first, then change the model.`;
+      if (env.isBusy()) return busyReply;
+      let resolved = resolveModel(env.availableModels(), trimmed, listCommand);
+      let refreshed: boolean | undefined;
+      if ("error" in resolved && resolved.missing && env.refreshModels) {
+        refreshed = await env.refreshModels();
+        if (env.isBusy()) return busyReply;
+        resolved = resolveModel(env.availableModels(), trimmed, listCommand);
+      }
+      if ("error" in resolved) return `❌ ${resolved.error}${refreshed === false ? `\n${refreshWarning}` : ""}`;
+      if (resolved.model.ref === env.currentModel()) return `Already using ${resolved.model.ref}.`;
       const ok = await env.setModel(resolved.model);
       return ok
         ? `✅ Model set to ${resolved.model.ref} for this session.`
