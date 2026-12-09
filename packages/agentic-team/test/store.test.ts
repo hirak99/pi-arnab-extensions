@@ -61,6 +61,22 @@ test("reactivation preserves agent UUID and rotates instance UUID", async (t) =>
 	assert.equal(reactivated.deleted_at, undefined);
 });
 
+test("only the active registration instance can publish its model", async (t) => {
+	const store = await withStore(t);
+	const original = await store.register(makeInput({ model: "test/original" }));
+	await store.updateModel(original.agent_id, original.instance_id, "test/selected");
+	assert.deepEqual(await store.getAgent(original.agent_id), { ...original, model: "test/selected" });
+
+	await store.deactivate(original.agent_id, original.instance_id);
+	await store.updateModel(original.agent_id, original.instance_id, "test/ignored");
+	assert.equal((await store.getAgent(original.agent_id)).model, "test/selected");
+
+	const next = await store.register(makeInput(), original.agent_id);
+	assert.equal(Object.hasOwn(next, "model"), false, "a new registration without metadata does not inherit an old model");
+	await store.updateModel(next.agent_id, original.instance_id, "test/stale");
+	assert.deepEqual(await store.getAgent(next.agent_id), next);
+});
+
 test("responsibility updates are revisioned without changing identity", async (t) => {
 	const store = await withStore(t);
 	const original = await store.register(makeInput());

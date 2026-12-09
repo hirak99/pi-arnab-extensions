@@ -94,12 +94,25 @@ function messageResult(message: TeamMessage) {
 	};
 }
 
+function modelReference(model: ExtensionContext["model"]): string | undefined {
+	return model ? `${model.provider}/${model.id}` : undefined;
+}
+
 export default function teamExtension(pi: ExtensionAPI) {
 	const store = new TeamStore(process.env.PI_TEAM_DIR ?? join(homedir(), ".pi", "agentic-team"));
 	const nameOwner = {};
 	let selfAgentId: string | undefined;
 	let selfInstanceId: string | undefined;
 	let inboxDelivery: InboxDelivery | undefined;
+	let modelWrites = Promise.resolve();
+
+	function publishModel(agentId: string, instanceId: string, model: string | undefined): Promise<void> {
+		// Preserve selection order and ensure a delayed update cannot undo clearing on reload.
+		modelWrites = modelWrites.then(() => store.updateModel(agentId, instanceId, model)).catch(() => {
+			// Optional metadata must not interrupt model selection, messaging, or reload.
+		});
+		return modelWrites;
+	}
 
 	pi.registerMessageRenderer<TeamNotificationDetails>(TEAM_NOTIFICATION_TYPE, (message, _options, theme) => {
 		const details = message.details;
@@ -136,6 +149,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 			duties,
 			...(teams !== undefined ? { teams } : {}),
 			name,
+			model: modelReference(ctx.model),
 			sessionId: ctx.sessionManager.getSessionId(),
 			cwd: ctx.cwd,
 			pid: process.pid,
@@ -231,6 +245,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 			// this extension (the one being reloaded away from) has no name in it.
 			claimName(nameOwner, await store.getAgent(bridge.agentId).then((agent) => agent.name, () => undefined));
 			await startInboxDelivery(ctx, bridge.delivered);
+			await publishModel(bridge.agentId, bridge.instanceId, modelReference(ctx.model));
 			return;
 		}
 		if (bridge) {
@@ -272,10 +287,12 @@ export default function teamExtension(pi: ExtensionAPI) {
 				sessionId: ctx.sessionManager.getSessionId(),
 				root: ctx.cwd,
 			});
+			const clearedModel = publishModel(selfAgentId, selfInstanceId, undefined);
 			inboxDelivery = undefined;
 			selfAgentId = undefined;
 			selfInstanceId = undefined;
 			releaseName(nameOwner);
+			await clearedModel;
 			return;
 		}
 		await inboxDelivery?.stop();
@@ -284,6 +301,10 @@ export default function teamExtension(pi: ExtensionAPI) {
 		selfAgentId = undefined;
 		selfInstanceId = undefined;
 		releaseName(nameOwner);
+	});
+
+	pi.on("model_select", async (event) => {
+		if (selfAgentId && selfInstanceId) await publishModel(selfAgentId, selfInstanceId, modelReference(event.model));
 	});
 
 	async function recordReceipt(messageId: string | undefined): Promise<void> {
@@ -436,7 +457,7 @@ export default function teamExtension(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "team_list_agents",
 		label: "List team agents",
-		description: "List registered team agents, explicitly mark this session's entry, and distinguish live, stale, inactive, and archived entries. Optionally list only the members of the given teams (any of them); a team with no members gives an empty list.",
+		description: "List registered team agents, mark this session's entry, and distinguish live, stale, inactive, and archived entries. Live agents include their current provider/model-id if they have reported it. Optionally list only the members of the given teams (any of them).",
 		promptSnippet: "Discover other registered team agents, optionally only those in given teams",
 		parameters: Type.Object({
 			teams: Type.Optional(Type.Array(Type.String({ description: "Team slug" }), {
@@ -449,7 +470,10 @@ export default function teamExtension(pi: ExtensionAPI) {
 			const everyone = await store.listAgents(params.include_inactive ?? false, params.include_archived ?? false);
 			const agents = params.teams === undefined ? everyone : agentsInTeams(everyone, params.teams);
 			return toolResult({
-				agents: (await Promise.all(agents.map(withLiveness))).map(agentSummary),
+				agents: (await Promise.all(agents.map(withLiveness))).map((agent) => ({
+					...agentSummary(agent),
+					...(agent.live && agent.model ? { model: agent.model } : {}),
+				})),
 			});
 		},
 	});

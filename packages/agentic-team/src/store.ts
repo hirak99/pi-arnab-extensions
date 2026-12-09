@@ -106,6 +106,8 @@ export class TeamStore {
 				};
 				delete registration.inactivated_at;
 				delete registration.deleted_at;
+				if (input.model) registration.model = input.model;
+				else delete registration.model;
 				await writeJsonAtomic(path, registration);
 				return registration;
 			});
@@ -119,6 +121,7 @@ export class TeamStore {
 			name,
 			duties,
 			teams: input.teams !== undefined ? normalizeTeamNames(input.teams) : [],
+			...(input.model ? { model: input.model } : {}),
 			session_id: input.sessionId,
 			cwd: input.cwd,
 			pid: process.pid,
@@ -177,6 +180,18 @@ export class TeamStore {
 			};
 			await writeJsonAtomic(path, updated);
 			return true;
+		});
+	}
+
+	/** Update only runtime metadata, never transferring a model to a newer registration instance. */
+	async updateModel(agentId: string, instanceId: string, model: string | undefined): Promise<void> {
+		const path = this.agentPath(agentId);
+		await withLock(path, async () => {
+			const current = await readJson<AgentRegistration>(path);
+			if (current.status !== "active" || current.instance_id !== instanceId || current.model === model) return;
+			if (model === undefined) delete current.model;
+			else current.model = model;
+			await writeJsonAtomic(path, current);
 		});
 	}
 

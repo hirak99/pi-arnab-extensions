@@ -19,13 +19,14 @@ async function waitFor(predicate: () => boolean, what: string): Promise<void> {
 	}
 }
 
-function createHarness(extension: typeof teamExtension, root: string, agentId: string) {
+function createHarness(extension: typeof teamExtension, root: string, agentId: string, modelId: string) {
 	const handlers = new Map<string, (event: any, ctx: ExtensionContext) => unknown>();
 	const nativeMessages: Array<Record<string, unknown>> = [];
 	const receiptEvents: Promise<unknown>[] = [];
 	const ctx = {
 		cwd: root,
 		hasUI: false,
+		model: { provider: "test", id: modelId },
 		ui: { notify() {} },
 		sessionManager: {
 			getSessionId: () => SESSION,
@@ -74,7 +75,7 @@ test("reload preserves team identity and notified references while cold resume r
 	const recipient = await store.register({ ...input, name: "Recipient" });
 	const previousRoot = process.env.PI_TEAM_DIR;
 	process.env.PI_TEAM_DIR = root;
-	const first = createHarness(teamExtension, root, recipient.agent_id);
+	const first = createHarness(teamExtension, root, recipient.agent_id, "first");
 	let second: ReturnType<typeof createHarness> | undefined;
 	let third: ReturnType<typeof createHarness> | undefined;
 	t.after(async () => {
@@ -88,7 +89,8 @@ test("reload preserves team identity and notified references while cold resume r
 	});
 
 	await first.start("startup");
-	const beforeReload = await store.getAgent(recipient.agent_id);
+	const { model, ...beforeReload } = await store.getAgent(recipient.agent_id);
+	assert.equal(model, "test/first", "a resumed registration reports its current model");
 	const reference = await store.sendDirect({
 		from: sender.agent_id,
 		to: recipient.agent_id,
@@ -100,7 +102,7 @@ test("reload preserves team identity and notified references while cold resume r
 	assert.equal((await store.readInbox(recipient.agent_id, { messageId: reference.metadata.id }))[0]?.read_at, null);
 
 	await first.shutdown("reload");
-	assert.deepEqual(await store.getAgent(recipient.agent_id), beforeReload, "reload must not deactivate or re-register");
+	assert.deepEqual(await store.getAgent(recipient.agent_id), beforeReload, "reload clears the reported model during the handoff without deactivating or re-registering");
 	const duringHandoff = await store.sendDirect({
 		from: sender.agent_id,
 		to: recipient.agent_id,
@@ -109,13 +111,13 @@ test("reload preserves team identity and notified references while cold resume r
 
 	const reloadSpecifier = "../src/index.ts?team-reload-continuity";
 	const reloadedExtension = (await import(reloadSpecifier)).default as typeof teamExtension;
-	second = createHarness(reloadedExtension, root, recipient.agent_id);
+	second = createHarness(reloadedExtension, root, recipient.agent_id, "reloaded");
 	await second.start("reload");
 	await waitFor(() => second!.nativeMessages.length === 1, "handoff backlog notification");
 	await Promise.all(second.receiptEvents);
 	assert.match(String(second.nativeMessages[0]!.content), /Generated while no watcher is attached/);
 	assert.doesNotMatch(String(second.nativeMessages[0]!.content), new RegExp(reference.metadata.id));
-	assert.deepEqual(await store.getAgent(recipient.agent_id), beforeReload, "adoption preserves identity and registration fields");
+	assert.deepEqual(await store.getAgent(recipient.agent_id), { ...beforeReload, model: "test/reloaded" }, "adoption reports the new model while preserving other registration fields");
 	assert.equal((await store.readInbox(recipient.agent_id, { messageId: reference.metadata.id }))[0]?.read_at, null);
 	assert.equal((await store.readInbox(recipient.agent_id, { messageId: duringHandoff.metadata.id }))[0]?.read_at !== null, true);
 
@@ -123,7 +125,7 @@ test("reload preserves team identity and notified references while cold resume r
 	assert.equal((await store.getAgent(recipient.agent_id)).status, "inactive");
 	const restartSpecifier = "../src/index.ts?team-cold-resume-continuity";
 	const restartedExtension = (await import(restartSpecifier)).default as typeof teamExtension;
-	third = createHarness(restartedExtension, root, recipient.agent_id);
+	third = createHarness(restartedExtension, root, recipient.agent_id, "cold");
 	await third.start("startup");
 	await waitFor(() => third!.nativeMessages.length === 1, "cold-start unread reference replay");
 	assert.match(String(third.nativeMessages[0]!.content), new RegExp(reference.metadata.id));

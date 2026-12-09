@@ -28,6 +28,7 @@ test("team mutation and identity tools return focused payloads", async (t) => {
 	const ctx = {
 		cwd: root,
 		hasUI: false,
+		model: { provider: "test-provider", id: "initial" },
 		sessionManager: {
 			getSessionId: () => "tool-results-test",
 			getBranch: () => [],
@@ -110,6 +111,7 @@ test("team mutation and identity tools return focused payloads", async (t) => {
 			"effective_status",
 			"is_self",
 			"live",
+			...(agent.is_self ? ["model"] : []),
 			"name",
 			"status",
 			"teams",
@@ -119,6 +121,22 @@ test("team mutation and identity tools return focused payloads", async (t) => {
 		assert.equal(agent.pid, undefined);
 		assert.equal(agent.transport, undefined);
 	}
+
+	const ownEntry = listed.details.agents.find((agent: { is_self: boolean }) => agent.is_self);
+	assert.equal(ownEntry.model, "test-provider/initial");
+	const modelSelect = handlers.get("model_select");
+	assert.ok(modelSelect);
+	await modelSelect({ model: { provider: "other-provider", id: "selected" } }, ctx);
+	const byTeam = await tools.get("team_list_agents").execute("list-by-team", { teams: ["test"] });
+	assert.equal(byTeam.details.agents.length, 1);
+	assert.equal(byTeam.details.agents[0].model, "other-provider/selected");
+
+	await store.updateModel(other.agent_id, other.instance_id, "test-provider/previous");
+	await store.deactivate(other.agent_id, other.instance_id);
+	const inactive = await tools.get("team_list_agents").execute("list-inactive", { include_inactive: true });
+	const inactiveEntry = inactive.details.agents.find((agent: { agent_id: string }) => agent.agent_id === other.agent_id);
+	assert.equal(inactiveEntry.live, false);
+	assert.equal(Object.hasOwn(inactiveEntry, "model"), false);
 
 	const deleted = await tools.get("team_delete_member").execute("delete", {
 		agent_id: other.agent_id,

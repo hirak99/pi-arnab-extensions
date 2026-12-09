@@ -20,6 +20,8 @@ export interface AgentRegistration {
 	duties: string;
 	/** Team slugs; absent in legacy registrations. New registrations always set an array. */
 	teams?: string[];
+	/** Selected provider/model-id reported by this instance; absent on older registrations. */
+	model?: string;
 	session_id: string;
 	cwd: string;
 	pid: number;
@@ -38,6 +40,7 @@ export interface RegistrationInput {
 	/** Full replacement membership list when supplied. */
 	teams?: string[] | undefined;
 	name?: string | undefined;
+	model?: string | undefined;
 	sessionId: string;
 	cwd: string;
 	pid: number;

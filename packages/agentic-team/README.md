@@ -147,13 +147,19 @@ process, which is not how team registration is meant to be used.
 | `team_update` | Partially update this agent's name, duties, or full replacement team list without changing identity |
 | `team_get_self_uuid` | Return this agent's persistent team UUID |
 | `team_get_self` | Return focused identity, role, instance, and liveness information |
-| `team_list_agents` | Discover agents through focused role/team/liveness summaries; optionally only the members of given `teams`, and optionally include inactive/archived entries |
+| `team_list_agents` | Discover agents by role, team, liveness and reported model; optionally filter by `teams` or include inactive/archived entries |
 | `team_send_message` | Persist a direct message and deliver a steering/idle-wakeup notification |
 | `team_broadcast` | Deliver durable direct messages to chosen agents, chosen teams, or (`all: true`) every active agent |
 | `team_reply` | Reply to a direct message with automatic recipient resolution and `reply_to` threading |
 | `team_read_messages` | Read the current direct inbox, including broadcasts; inbox reads record receipts |
 | `team_message_status` | Optionally check the read status of a message sent by this agent |
 | `team_delete_member` | Archive a registration without deleting message history |
+
+`team_list_agents` includes `model` (`provider/model-id`) for live agents that
+have reported it. Both the querying agent and the agents it wants model info for
+need the new extension. They can reload independently: older sessions keep
+working, and offline agents or sessions that have not reported a model omit
+that field.
 
 ### Direct messages
 
