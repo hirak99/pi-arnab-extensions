@@ -27,6 +27,8 @@ function secondLine(a) {
 
 function row(a) {
 	const line = secondLine(a);
+	const displayName = esc(label(a));
+	const name = esc(a.name);
 	const unread = a.unread > 0 && !(a.flags > 0);
 	// An offline agent has no current model to show.
 	const model = a.state === "offline" ? "" : modelLabel(a.model);
@@ -43,8 +45,8 @@ function row(a) {
 	const cls = ["agent", a.key === store.selected ? "sel" : "", a.flags > 0 ? "flagged" : a.highlights > 0 ? "starred" : "", a.pinned ? "pinned" : "", a.muted ? "muted" : ""].join(" ");
 	return `<div class="${cls}" data-key="${esc(a.key)}">
 		<span class="ctl"><span class="pin" title="${a.pinned ? "Unpin" : "Pin to top"}">📌</span><span class="mute" title="${a.muted ? "Unmute" : "Mute unread dots"}">🔕</span></span><div class="dot ${esc(a.state)}" title="${esc(a.state)}"></div>
-		<div><div class="alias${unread ? " unread" : ""}">${esc(label(a))}${unread ? '<span class="udot"></span>' : ""}</div>
-		<div class="orig">${esc(a.name)}${model ? ` <span class="model" title="${esc(a.model)}">· ${esc(model)}</span>` : ""}</div><div class="line2 ${line.cls ?? ""}">${esc(line.text)}</div></div>
+		<div><div class="alias${unread ? " unread" : ""}" title="${displayName}">${displayName}${unread ? '<span class="udot"></span>' : ""}</div>
+		<div class="orig" title="${name}">${name}${model ? ` <span class="model" title="${esc(a.model)}">· ${esc(model)}</span>` : ""}</div><div class="line2 ${line.cls ?? ""}">${esc(line.text)}</div></div>
 		<div class="chips">${chips}</div></div>`;
 }
 
