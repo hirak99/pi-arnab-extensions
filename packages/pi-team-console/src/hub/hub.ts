@@ -15,6 +15,7 @@ import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verify
 import type { ConsoleConfig, ConsolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
 import { isThinkingLevel, MAX_MODEL_FAVORITES, MAX_MODEL_OPTIONS, parseModelPreset, type ModelOption } from "../model-picker.ts";
+import { isSubagentTool, MAX_SUBAGENT_MODELS, reportedModelRef, subagentModelText } from "../subagent-model.ts";
 import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, STATUS_ITEMS_MAX, TASK_ITEMS_MAX, NOTE_BODY_MAX, TOOL_DETAIL_MAX, excerpt } from "../protocol.ts";
 import type {
 	AgentState,
@@ -164,7 +165,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Bounds and cleans the item lists a bridge reports; everything else in the status is passed through. */
 function cleanStatus(status: AgentStatus): AgentStatus {
-	const clean = (raw: unknown): StatusItem[] | undefined => {
+	const clean = (raw: unknown, withModel = false): StatusItem[] | undefined => {
 		if (!Array.isArray(raw)) return undefined;
 		const items: StatusItem[] = [];
 		for (const entry of raw.slice(0, STATUS_ITEMS_MAX)) {
@@ -173,9 +174,11 @@ function cleanStatus(status: AgentStatus): AgentStatus {
 			const startedAt = number(entry.startedAt);
 			const depth = number(entry.depth);
 			const tokens = number(entry.tokens);
+			const model = withModel ? reportedModelRef(entry.model) : undefined;
 			items.push({
 				name: entry.name.slice(0, 120),
 				...(typeof entry.detail === "string" && entry.detail ? { detail: entry.detail.slice(0, 80) } : {}),
+				...(model ? { model: scrubSecrets(model) } : {}),
 				...(startedAt !== undefined ? { startedAt } : {}),
 				...(depth !== undefined ? { depth: Math.min(depth, 20) } : {}),
 				...(tokens !== undefined ? { tokens } : {}),
@@ -205,7 +208,7 @@ function cleanStatus(status: AgentStatus): AgentStatus {
 	const tasks = cleanTasks(taskItems);
 	const jobs = clean(jobItems);
 	const watches = clean(watchItems);
-	const subagents = clean(subagentItems);
+	const subagents = clean(subagentItems, true);
 	return {
 		...(rest as AgentStatus),
 		...(jobs ? { jobItems: jobs } : {}),
@@ -1040,6 +1043,16 @@ export class Hub {
 					}
 				}
 				await this.appendAndBroadcast(key, { role: "tool", text: label.slice(0, 300), ...(tool ? { tool } : {}) });
+				return undefined;
+			}
+			case "toolModels": {
+				if (typeof message.toolCallId !== "string" || !Array.isArray(message.models)) return undefined;
+				const models = new Set<string>();
+				for (const entry of message.models.slice(0, MAX_SUBAGENT_MODELS)) {
+					const model = reportedModelRef(entry) ?? subagentModelText(entry);
+					if (model) models.add(scrubSecrets(model));
+				}
+				if (models.size) await this.updateTool(key, message.toolCallId, { subagentModels: [...models] }, (tool) => isSubagentTool(tool.name));
 				return undefined;
 			}
 			case "toolEnd": {

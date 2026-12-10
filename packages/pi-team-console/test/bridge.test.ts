@@ -778,6 +778,54 @@ test("running jobs, watchers and subagents are reported by name, with subagent t
 	});
 });
 
+test("subagent models reach the running summary and the exact tool chip, including after a background tool returns", async () => {
+	await withExtension(async ({ browser, fake, ctx, fx }) => {
+		const startTool = (toolCallId: string, toolName = "Agent") => fake.fire("tool_execution_start", { toolCallId, toolName, args: { model: "request/wrong" } }, ctx);
+		const endTool = (toolCallId: string, details: Record<string, unknown>) => fake.fire("tool_execution_end", { toolCallId, toolName: "Agent", result: { details } }, ctx);
+		const modelUpdate = (id: string, model: string) => browser.waitFor((m): m is Extract<HubToBrowser, { type: "toolUpdate" }> => m.type === "toolUpdate" && m.tool.callId === id && !!m.tool.subagentModels?.includes(model));
+		const info = (id: string) => ({ id, type: "Explore", description: "same description" });
+		const usage = (id: string, model: string, workflowId?: string) => fake.events.emit("subagents:usage", { id, model, workflowId, usage: { input: 100, output: 50 } });
+
+		await startTool("bg");
+		fake.events.emit("subagents:created", { ...info("background"), status: "queued" });
+		await endTool("bg", { status: "background", agentId: "background", modelName: "requested", tokens: "" });
+		const queued = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "toolUpdate" }> => m.type === "toolUpdate" && m.tool.callId === "bg" && m.tool.state === "ok");
+		assert.equal(queued.tool.subagentModels, undefined, "a queued call must not show the requested model");
+		fake.events.emit("subagents:started", info("background"));
+		const running = await browser.waitFor((m): m is Extract<HubToBrowser, { type: "agents" }> => agentsMsg(m) && agentOf(m)?.subagents === 1);
+		assert.equal(agentOf(running)?.subagentItems?.[0]?.model, undefined);
+		usage("background", "local/resolved-alpha");
+		const background = await modelUpdate("bg", "local/resolved-alpha");
+		assert.equal(background.tool.state, "ok", "adding a model should not revert the tool state");
+		await browser.waitFor((m) => agentsMsg(m) && agentOf(m)?.subagentItems?.[0]?.model === "local/resolved-alpha");
+
+		await startTool("fg");
+		fake.events.emit("subagents:started", info("foreground"));
+		const progress = (modelName: string, tokens: string) => fake.fire("tool_execution_update", { toolCallId: "fg", toolName: "Agent", partialResult: { details: { status: "running", modelName, tokens } } }, ctx);
+		await progress("wrong before startup", "");
+		await progress("Resolved Beta", "123 tokens");
+		const during = await modelUpdate("fg", "Resolved Beta");
+		assert.equal(during.tool.state, "running");
+		assert.equal(browser.messages.some((m) => m.type === "toolUpdate" && m.tool.subagentModels?.includes("wrong before startup")), false);
+		usage("foreground", "local/resolved-beta");
+		fake.events.emit("subagents:completed", info("foreground"));
+		await endTool("fg", { status: "completed", agentId: "foreground", modelName: "Resolved Beta", tokens: "123 tokens" });
+		await modelUpdate("fg", "local/resolved-beta");
+
+		await startTool("workflow", "SubagentWorkflow");
+		fake.events.emit("subagents:workflow_started", { id: "wf", toolCallId: "workflow" });
+		for (const [id, model] of [["w1", "local/first"], ["w2", "local/second"]] as const) {
+			fake.events.emit("subagents:started", info(id));
+			usage(id, model, "wf");
+		}
+		assert.deepEqual((await modelUpdate("workflow", "local/second")).tool.subagentModels, ["local/first", "local/second"]);
+		await fx.hub.idle();
+		const { messages: history } = await fx.hub.store.tail(KEY, 100);
+		assert.deepEqual(history.find((m) => m.tool?.callId === "bg")?.tool?.subagentModels, ["local/resolved-alpha"]);
+		assert.deepEqual(history.find((m) => m.tool?.callId === "fg")?.tool?.subagentModels, ["local/resolved-beta"]);
+	});
+});
+
 test("the task list is read from the plugin's session file when a task tool ends, and again after a subagent finishes", async () => {
 	await withExtension(async ({ browser, fake, ctx, cwd }) => {
 		const file = join(cwd, ".pi", "tasks", `tasks-${KEY}.json`);

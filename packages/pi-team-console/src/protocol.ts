@@ -61,6 +61,8 @@ export interface ToolInfo {
 	detail?: string;
 	/** Replaces the chip text once more is known (a reply learns its recipient when it finishes). */
 	label?: string;
+	/** Confirmed model references (or the Agent tool's resolved display name). */
+	subagentModels?: string[];
 	/** `ended`: the agent stopped (or disconnected) before reporting how the call finished. */
 	state: ToolState;
 	durationMs?: number;
@@ -151,6 +153,8 @@ export interface StatusItem {
 	name: string;
 	/** Extra context: a watcher's mode and interval, or a subagent's type. */
 	detail?: string;
+	/** Effective provider/model-id of a running subagent, once reported. */
+	model?: string;
 	/** Epoch milliseconds the item started, when known. */
 	startedAt?: number;
 	/** Nesting depth of a subagent (1 = started by the main agent). */
@@ -325,6 +329,7 @@ export type BridgeToHub =
 	| { type: "status"; status: AgentStatus }
 	| { type: "message"; role: "user" | "assistant" | "note"; text: string; author?: MessageAuthor; body?: string }
 	| { type: "tool"; label: string; toolCallId?: string; toolName?: string; detail?: string }
+	| { type: "toolModels"; toolCallId: string; models: string[] }
 	| { type: "toolEnd"; toolCallId: string; isError?: boolean; durationMs?: number; /** team_reply: id of the agent the reply went to, from the tool result. */ target?: string }
 	/** web_request_review / web_highlight: post a card and mark it. Answered by `flagResult`. */
 	| { type: "flag"; requestId: string; kind: "flag" | "highlight"; title: string; details?: string; to?: string[] }

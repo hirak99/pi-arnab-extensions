@@ -19,6 +19,7 @@ import type { AgentStatus, ModelReply, ModelRequest, PromptFromWeb, StatusItem, 
 import { BridgeClient } from "./client.ts";
 import { createModelCatalogRefresher } from "./model-catalog.ts";
 import { currentPreset, modelOption, modelRef, pickerModels, thinkingLevels } from "./model-options.ts";
+import { SubagentToolModels } from "./subagent-tool-models.ts";
 import { renderCallText, renderResultText } from "./render.ts";
 import type { Style, WebTool } from "./render.ts";
 import { classifyForeignUserText, customNoteText, formatLimit, formatWebPrompt, noteBody, toolDetail, toolLabel } from "./format.ts";
@@ -103,7 +104,8 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	let jobItems: StatusItem[] = [];
 	let watchItems: StatusItem[] = [];
 	/** Running subagents by id, with what the status lists show. */
-	const subagents = new Map<string, { name: string; type: string; startedAt: number; depth: number; tokens: number }>();
+	const subagents = new Map<string, { name: string; type: string; startedAt: number; depth: number; tokens: number; model?: string }>();
+	const subagentToolModels = new SubagentToolModels((toolCallId, models) => client?.send({ type: "toolModels", toolCallId, models }));
 	let tokenPushTimer: NodeJS.Timeout | undefined;
 	/** Re-read the task file shortly after a subagent ends: the task plugin updates it on the same event. */
 	let taskRefreshTimer: NodeJS.Timeout | undefined;
@@ -183,7 +185,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		return [...subagents.values()]
 			.sort((a, b) => a.startedAt - b.startedAt)
 			.slice(0, STATUS_ITEMS_MAX)
-			.map((agent) => ({ name: agent.name, detail: agent.type, startedAt: agent.startedAt, depth: agent.depth, tokens: agent.tokens }));
+			.map(({ name, type, startedAt, depth, tokens, model }) => ({ name, detail: type, startedAt, depth, tokens, ...(model ? { model } : {}) }));
 	}
 
 	const clip = (value: unknown, max = 80): string => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "");
@@ -360,6 +362,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		responseUnsubscribers.push(
 			pi.events.on("subagents:started", (event: AnyCtx) => {
 				if (event?.id) {
+					subagentToolModels.startAgent(event.id);
 					subagents.set(String(event.id), {
 						name: clip(event.description) || clip(event.type) || "subagent",
 						type: clip(event.type, 40),
@@ -371,13 +374,25 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 				}
 			}),
 		);
-		// Spend arrives per assistant message; keep a running total per subagent and
-		// push it at most every few seconds so a busy subagent does not flood the hub.
+		responseUnsubscribers.push(
+			pi.events.on("subagents:created", (event: AnyCtx) => {
+				if (event?.status === "queued") subagentToolModels.startAgent(event.id);
+			}),
+			pi.events.on("subagents:workflow_started", (event: AnyCtx) => subagentToolModels.startWorkflow(event?.id, event?.toolCallId)),
+			pi.events.on("subagents:workflow_settled", (event: AnyCtx) => subagentToolModels.endWorkflow(event?.id)),
+		);
+		// Show model changes immediately; only token-only status changes need throttling.
 		responseUnsubscribers.push(
 			pi.events.on("subagents:usage", (event: AnyCtx) => {
 				const agent = subagents.get(String(event?.id));
 				if (!agent) return;
+				const model = subagentToolModels.observe(event?.id, event?.model, event?.workflowId);
 				agent.tokens += (Number(event?.usage?.input) || 0) + (Number(event?.usage?.output) || 0);
+				if (model && model !== agent.model) {
+					agent.model = model;
+					pushStatus();
+					return;
+				}
 				if (tokenPushTimer) return;
 				tokenPushTimer = setTimeout(() => {
 					tokenPushTimer = undefined;
@@ -389,6 +404,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		for (const channel of ["subagents:completed", "subagents:failed"]) {
 			responseUnsubscribers.push(
 				pi.events.on(channel, (event: AnyCtx) => {
+					subagentToolModels.endAgent(event?.id);
 					if (event?.id && subagents.delete(String(event.id))) pushStatus();
 					void refreshCounts();
 					if (taskRefreshTimer) clearTimeout(taskRefreshTimer);
@@ -402,6 +418,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		}
 		responseUnsubscribers.push(
 			pi.events.on("subagents:disposed", () => {
+				subagentToolModels.clear();
 				if (subagents.size > 0) {
 					subagents.clear();
 					pushStatus();
@@ -857,8 +874,13 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		pushStatus();
 	});
 
+	pi.on("tool_execution_update", async (event: AnyCtx) => {
+		if (client && event.toolName === "Agent") subagentToolModels.progress(event.toolCallId, event.partialResult);
+	});
+
 	pi.on("tool_execution_end", async (event: AnyCtx) => {
 		if (!client) return;
+		if (event.toolName === "Agent") subagentToolModels.result(event.toolCallId, event.result);
 		activity = null;
 		pushStatus();
 		if (typeof event.toolCallId === "string") {
