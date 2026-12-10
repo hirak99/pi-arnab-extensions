@@ -11,6 +11,7 @@ import { TEAM_COMMANDS } from "./commands.ts";
 import { agentsInTeams, resolveAudience } from "./audience.ts";
 import { InboxDelivery } from "./inbox-delivery.ts";
 import { isTeamMessageId, parseInlineMessageId } from "./message-format.ts";
+import { beginSessionTransition } from "./session-transition.ts";
 import { normalizeTeamNames, TeamStore } from "./store.ts";
 import { detectTmuxTransport, tmuxPaneExists } from "./tmux.ts";
 import type { AgentRegistration, RegistrationInput, TeamMessage } from "./types.ts";
@@ -158,13 +159,20 @@ export default function teamExtension(pi: ExtensionAPI) {
 	}
 
 	async function registerCurrent(ctx: ExtensionContext, duties: string, name?: string, teams?: string[]): Promise<AgentRegistration> {
-		const registration = await store.register(registrationInput(ctx, duties, name, teams), selfAgentId);
-		selfAgentId = registration.agent_id;
-		selfInstanceId = registration.instance_id;
-		claimName(nameOwner, registration.name);
-		pi.appendEntry(REGISTRATION_ENTRY, { agent_id: registration.agent_id });
-		await startInboxDelivery(ctx);
-		return registration;
+		const input = registrationInput(ctx, duties, name, teams);
+		const release = beginSessionTransition(input.sessionId);
+		if (!release) throw new Error("A registration or shutdown is already in progress for this session.");
+		try {
+			const registration = await store.register(input, selfAgentId);
+			selfAgentId = registration.agent_id;
+			selfInstanceId = registration.instance_id;
+			claimName(nameOwner, registration.name);
+			pi.appendEntry(REGISTRATION_ENTRY, { agent_id: registration.agent_id });
+			await startInboxDelivery(ctx);
+			return registration;
+		} finally {
+			release();
+		}
 	}
 
 	function requireSelf(): string {
