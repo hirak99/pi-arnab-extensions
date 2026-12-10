@@ -9,6 +9,7 @@ import { initViewport } from "./viewport.js";
 import { initReading } from "./reading.js";
 import { initPush, syncPush, pushOffForSignOut, renderPushPrefs } from "./push.js";
 import { fmtCount, hasContext, limitTick } from "./context-format.js";
+import { modelLabel } from "./model-label.js";
 import { initStats, renderStatsBar } from "./stats.js";
 import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, itemsOf } from "./running.js";
 
@@ -57,7 +58,11 @@ function renderStatus() {
 		for (const kind of ["jobs", "watches", "subagents", "tasks"]) {
 			if (a[KINDS[kind].count] > 0) pills.push(runPill(a, kind, "", `${KINDS[kind].icon} ${countText(a, kind)}`));
 		}
-		if (a.model) pills.push(`<span class="pill">${esc(a.model)}${a.thinking ? ` · thinking: ${esc(a.thinking)}` : ""}</span>`);
+		if (a.model) {
+			const label = `${modelLabel(a.model) || a.model}${a.thinking ? ` · ${a.thinking}` : ""}`;
+			const title = `${a.model}${a.thinking ? ` · thinking: ${a.thinking}` : ""}`;
+			pills.push(`<span class="pill" title="${esc(title)}">${esc(label)}</span>`);
+		}
 		if (hasContext(a)) {
 			const open = store.runOpen === "context";
 			const attrs = `data-run="context" role="button" tabindex="0" aria-expanded="${open}" title="Click for the exact numbers"`;
