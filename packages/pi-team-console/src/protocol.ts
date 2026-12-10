@@ -227,6 +227,8 @@ export const STAT_LIMITS = { sources: 12, pinned: 3, meters: 4, sourceLabel: 16,
 export interface AgentStatus {
 	/** The bridge supports the structured model picker. */
 	modelPicker?: boolean;
+	/** This root interactive bridge supports a graceful shutdown request. */
+	sessionClose?: boolean;
 	busy?: boolean;
 	/** Pi is blocked on an extension UI prompt. Sent as false to clear merged status. */
 	waitingForInput?: boolean;
@@ -268,6 +270,7 @@ export interface AgentSummary {
 	access: "view" | "chat";
 	/** An unregistered interactive session, not a remembered team agent. */
 	ephemeral?: true;
+	canCloseSession?: true;
 	state: AgentState;
 	/** True while the bridge is connected, i.e. the chat can reach the agent. */
 	connected: boolean;
@@ -322,8 +325,14 @@ export type ModelReply =
 	| { type: "modelApplyResult"; requestId: string; ok: true; current: ModelPreset }
 	| { type: "modelCatalogResult" | "modelApplyResult"; requestId: string; ok: false; error: string };
 
+export type SessionCloseReply = {
+	type: "sessionCloseResult";
+	requestId: string;
+} & ({ ok: true } | { ok: false; reason: "busy" | "registered" | "unavailable" });
+
 export type BridgeToHub =
 	| ModelReply
+	| SessionCloseReply
 	| {
 			type: "hello";
 			protocol: number;
@@ -362,6 +371,7 @@ export interface PromptFromWeb {
 
 export type HubToBridge =
 	| ModelRequest
+	| { type: "sessionClose"; requestId: string; expiresAt: number }
 	| PromptFromWeb
 	| { type: "welcome"; protocol: number }
 	| { type: "error"; message: string }
@@ -384,7 +394,8 @@ export type HubToBrowser =
 	| (ModelReply & { agentKey: string })
 	| { type: "modelFavorites"; favorites: ModelPreset[] }
 	| { type: "hello"; user: UserInfo; protocol: number; /** Display names of every user, keyed by id, to label marks set by others. */ users?: Record<string, string>; modelFavorites?: ModelPreset[] }
-	| { type: "agents"; agents: AgentSummary[]; teams: string[] }
+	| { type: "agents"; agents: AgentSummary[]; teams: string[]; sessionControls?: { profiles: Array<{ id: string; label: string }> } }
+	| { type: "sessionControlResult"; requestId: string; action: "start" | "close"; ok: boolean; agentKey?: string; error?: string }
 	| { type: "stats"; sources: StatSource[] }
 	| { type: "toolUpdate"; agentKey: string; messageId: string; tool: ToolInfo }
 	| {
@@ -409,6 +420,8 @@ export type HubToBrowser =
 
 export type BrowserToHub =
 	| (ModelRequest & { agentKey: string })
+	| { type: "startSession"; requestId: string; profileId: string }
+	| { type: "closeSession"; requestId: string; agentKey: string }
 	| { type: "modelFavorite"; preset: ModelPreset; on: boolean }
 	| { type: "refreshStats" }
 	| { type: "open"; agentKey: string }

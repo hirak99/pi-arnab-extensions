@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 import { AccessError, DEFAULT_ACCESS, isEmptyAccess, parseAccess, type AccessConfig } from "./access.ts";
 import { STAT_LIMITS } from "./protocol.ts";
@@ -26,6 +26,22 @@ export interface StatSourceConfig {
 
 export const STAT_BUILTINS = ["cpu", "memory", "gpu"] as const;
 
+export interface SessionProfile {
+	id: string;
+	label: string;
+	cwd: string;
+}
+
+export interface SessionControlsConfig {
+	/** Console users trusted to manage ephemeral sessions, in addition to chat access. */
+	users: string[];
+	/** Absolute paths supplied by the host operator, never by a browser. */
+	piPath?: string;
+	tmuxPath: string;
+	maxSessions: number;
+	profiles: SessionProfile[];
+}
+
 export interface ConsoleConfig {
 	server: {
 		/** What this console calls itself: page title, logo, installed-app name and notification titles. */
@@ -42,6 +58,8 @@ export interface ConsoleConfig {
 	users: Record<string, ConsoleUser>;
 	/** Who may see and talk to which agent; see access.ts. Empty means everyone may chat with every team agent. */
 	access: AccessConfig;
+	/** Absent by default; the optional session launch/close control plane. */
+	sessionControls?: SessionControlsConfig;
 	history: { maxMessagesPerAgent: number };
 	/** Server stats shown to every user; see the README. Empty by default. */
 	serverStats: { sources: StatSourceConfig[] };
@@ -175,7 +193,44 @@ export function parseConfig(raw: unknown): ConsoleConfig {
 		if (error instanceof AccessError) throw new ConfigError(error.message);
 		throw error;
 	}
-	return { server: { name: name.trim(), host: host.trim(), port, secure }, users, access, history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push), toolDetails: parseToolDetails(raw.toolDetails), messageDetails: parseSwitch("messageDetails", raw.messageDetails, DEFAULT_CONFIG.messageDetails) };
+	const sessionControls = parseSessionControls(raw.sessionControls, users);
+	return { server: { name: name.trim(), host: host.trim(), port, secure }, users, access, ...(sessionControls ? { sessionControls } : {}), history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push), toolDetails: parseToolDetails(raw.toolDetails), messageDetails: parseSwitch("messageDetails", raw.messageDetails, DEFAULT_CONFIG.messageDetails) };
+}
+
+function parseSessionControls(raw: unknown, users: Record<string, ConsoleUser>): SessionControlsConfig | undefined {
+	if (raw === undefined) return undefined;
+	if (!isRecord(raw) || Object.keys(raw).some((key) => !["users", "piPath", "tmuxPath", "maxSessions", "profiles"].includes(key))) {
+		throw new ConfigError("Invalid sessionControls block");
+	}
+	const managers = raw.users === undefined ? [] : raw.users;
+	if (!Array.isArray(managers) || managers.some((user) => typeof user !== "string" || !Object.hasOwn(users, user))) {
+		throw new ConfigError("sessionControls.users must list configured console user ids");
+	}
+	const path = (value: unknown, field: string): string => {
+		// tmux parses command separators and formats, even when called with argv.
+		if (typeof value !== "string" || !isAbsolute(value) || /[\x00-\x1f\x7f;#]/.test(value)) {
+			throw new ConfigError(`sessionControls.${field} must be an absolute path without control characters, ; or #`);
+		}
+		return value;
+	};
+	const maxSessions = raw.maxSessions ?? 4;
+	if (typeof maxSessions !== "number" || !Number.isInteger(maxSessions) || maxSessions < 1 || maxSessions > 16) {
+		throw new ConfigError("sessionControls.maxSessions must be an integer from 1 to 16");
+	}
+	const entries = raw.profiles === undefined ? [] : raw.profiles;
+	if (!Array.isArray(entries) || entries.length > 12) throw new ConfigError("sessionControls.profiles must be an array of at most 12 profiles");
+	const ids = new Set();
+	const profiles = entries.map((entry): SessionProfile => {
+		if (!isRecord(entry) || Object.keys(entry).some((key) => !["id", "label", "cwd"].includes(key)) ||
+			typeof entry.id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(entry.id) || ids.has(entry.id) ||
+			typeof entry.label !== "string" || !entry.label.trim() || entry.label.trim().length > 60 || /[\x00-\x1f\x7f]/.test(entry.label)) {
+			throw new ConfigError("Each sessionControls profile needs a unique id, label and cwd");
+		}
+		ids.add(entry.id);
+		return { id: entry.id, label: entry.label.trim(), cwd: path(entry.cwd, "profiles.cwd") };
+	});
+	const piPath = raw.piPath === undefined && profiles.length === 0 ? undefined : path(raw.piPath, "piPath");
+	return { users: [...new Set<string>(managers)], ...(piPath ? { piPath } : {}), tmuxPath: path(raw.tmuxPath ?? "/usr/bin/tmux", "tmuxPath"), maxSessions, profiles };
 }
 
 function parseSwitch(name: string, raw: unknown, fallback: boolean): boolean {

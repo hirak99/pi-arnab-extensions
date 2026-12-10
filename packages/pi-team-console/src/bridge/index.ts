@@ -9,13 +9,15 @@ import { Type } from "typebox";
 
 import { createControlCommands, isControlMessage, runControlMessage } from "pi-discord-remote/extensions/control-commands.ts";
 import type { ControlCommand, ControlEnv } from "pi-discord-remote/extensions/control-commands.ts";
+import { beginSessionTransition } from "pi-agentic-team/src/session-transition.ts";
 
 import { consoleDir, consolePaths } from "../config.ts";
+import { teamRegistrySource } from "../hub/registry.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
 import { STATUS_ITEMS_MAX } from "../protocol.ts";
 import { MAX_MODEL_OPTIONS, parseModelPreset } from "../model-picker.ts";
 import { TaskReader, taskFileCandidates } from "./tasks.ts";
-import type { AgentStatus, ModelReply, ModelRequest, PromptFromWeb, StatusItem, TaskItem } from "../protocol.ts";
+import type { AgentStatus, ModelReply, ModelRequest, PromptFromWeb, SessionCloseReply, StatusItem, TaskItem } from "../protocol.ts";
 import { BridgeClient } from "./client.ts";
 import { createModelCatalogRefresher } from "./model-catalog.ts";
 import { currentPreset, modelOption, modelRef, pickerModels, thinkingLevels } from "./model-options.ts";
@@ -119,6 +121,8 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	const refreshModelCatalog = createModelCatalogRefresher();
 	let applyingModel = false;
 	let reloadPending = false;
+	let closingSession = false;
+	let releaseShutdown: (() => void) | undefined;
 	let epoch = 0;
 	/** Texts we injected from the web, so message_end does not echo them back as terminal input. */
 	const injected: string[] = [];
@@ -159,6 +163,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		// Compaction spends tokens and can run while no turn is active, so it reads as working.
 		return {
 			modelPicker: true,
+			sessionClose: !!ctx && canRequestShutdown(ctx),
 			busy: working(),
 			waitingForInput,
 			activity: compacting ? "compacting context…" : activity,
@@ -465,9 +470,59 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		return process.env.PI_TEAM_CONSOLE?.trim().toLowerCase() !== "off" && ctx.mode !== "print" && ctx.mode !== "json";
 	}
 
+	function canRequestShutdown(ctx: AnyCtx): boolean {
+		return isRoot && (ctx.mode === "tui" || ctx.mode === "rpc") && bridgeAllowed(ctx) && typeof ctx.shutdown === "function";
+	}
+
+	async function handleSessionClose(requestId: string, expiresAt: number, current: () => boolean): Promise<void> {
+		if (typeof requestId !== "string" || !/^[0-9a-f-]{36}$/.test(requestId)) return;
+		const connection = client;
+		const id = sessionId;
+		const currentEpoch = epoch;
+		const send = (result: Pick<Extract<SessionCloseReply, { ok: false }>, "reason"> | true): void => {
+			if (client !== connection || epoch !== currentEpoch || !current()) return;
+			connection?.send({ type: "sessionCloseResult", requestId, ...(result === true ? { ok: true } : { ok: false, ...result }) });
+		};
+		if (!connection?.connected || !id || closingSession || !Number.isSafeInteger(expiresAt) || Date.now() >= expiresAt) {
+			return send({ reason: "unavailable" });
+		}
+		const release = beginSessionTransition(id);
+		if (!release) return send({ reason: "busy" });
+		closingSession = true;
+		let accepted = false;
+		try {
+			const readRegistry = teamRegistrySource();
+			const tools = new Set(pi.getAllTools().map((tool) => tool.name));
+			const [registry, jobList, watchList] = await Promise.all([
+				readRegistry(), queryStatus(JOB_REQUEST_CHANNEL, JOB_REQUEST_SCHEMA), queryStatus(WATCH_REQUEST_CHANNEL, WATCH_REQUEST_SCHEMA),
+			]);
+			if (registry.some((agent) => agent.status !== "deleted" && agent.sessionId === id)) return send({ reason: "registered" });
+			if ((!jobList && tools.has("job_status")) || (!watchList && tools.has("watch_list"))) return send({ reason: "unavailable" });
+			const ctx = ctxRef;
+			if (!ctx || client !== connection || !current() || epoch !== currentEpoch || Date.now() >= expiresAt ||
+				ctx.sessionManager?.getSessionId?.() !== id || !canRequestShutdown(ctx)) return send({ reason: "unavailable" });
+			if (working() || waitingForInput || applyingModel || reloadPending || jobs > 0 || watches > 0 || subagents.size > 0 ||
+				jobList?.some((item) => item.status === "running") || watchList?.some((item) => item.status === "running") ||
+				ctx.isIdle?.() !== true || ctx.hasPendingMessages?.() !== false) return send({ reason: "busy" });
+			releaseShutdown = release;
+			ctx.shutdown();
+			accepted = true;
+			send(true);
+		} catch {
+			send({ reason: "unavailable" });
+		} finally {
+			if (!accepted) {
+				if (releaseShutdown === release) releaseShutdown = undefined;
+				release();
+				if (epoch === currentEpoch) closingSession = false;
+			}
+		}
+	}
+
 	function startBridge(ctx: AnyCtx): void {
 		if (!sessionId || client) return;
 		enabled = true;
+		closingSession = false;
 		epoch++;
 		subscribeBus();
 		client = new BridgeClient({
@@ -478,6 +533,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 			...(ctx.mode === "tui" || ctx.mode === "rpc" ? { ephemeral: true } : {}),
 			onPrompt: (prompt) => handlePrompt(prompt),
 			onModelRequest: (request) => void handleModelRequest(request),
+			onSessionClose: (requestId, expiresAt, current) => void handleSessionClose(requestId, expiresAt, current),
 			onConnectionChange: (connected) => {
 				if (ctx.hasUI) ctx.ui.setStatus("pi-team-console", connected ? "🌐 web" : "🌐 web (waiting for hub)");
 				if (connected) onConnected();
@@ -1040,6 +1096,8 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_shutdown", async () => {
+		releaseShutdown?.();
+		releaseShutdown = undefined;
 		stopBridge();
 		releaseRoot();
 		isRoot = false;

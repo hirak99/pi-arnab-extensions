@@ -31,6 +31,7 @@ import type {
 	MessageAuthor,
 	ModelReply,
 	ModelRequest,
+	SessionCloseReply,
 	ToolInfo,
 	UserInfo,
 } from "../protocol.ts";
@@ -43,6 +44,7 @@ import type { PushCategory } from "./push.ts";
 import type { PushSender } from "./push.ts";
 import { HubStore, STALE_AGENT_TTL_MS, cardPreviewOf, isValidAgentKey, previewOf, replyExcerpt } from "./store.ts";
 import type { RegistryAgent, RegistrySource } from "./registry.ts";
+import { launchSession, SessionLaunchError } from "./session-launcher.ts";
 
 const COOKIE_NAME = "pi_web_session";
 const MAX_JSON_BODY = 4096;
@@ -54,6 +56,9 @@ const PRUNE_INTERVAL_MS = 10 * 60 * 1000;
 const OLDER_PAGE = 100;
 const MODEL_REQUEST_TIMEOUT_MS = 12_000;
 const MAX_PENDING_MODEL_REQUESTS_PER_BROWSER = 4;
+const SESSION_START_TIMEOUT_MS = 12_000;
+const SESSION_CLOSE_TIMEOUT_MS = 7000;
+const MAX_SESSION_REQUEST_IDS = 64;
 
 const SECURITY_HEADERS: Record<string, string> = {
 	"Content-Security-Policy":
@@ -104,6 +109,8 @@ export interface HubOptions {
 	pushSend?: PushSender;
 	/** Push service host suffixes a subscription may use; tests add a local one. */
 	pushHosts?: readonly string[];
+	/** Tests can simulate the exact launch/bridge handshake without creating a terminal. */
+	sessionLaunch?: typeof launchSession;
 }
 
 interface LiveAgent {
@@ -123,6 +130,13 @@ interface BrowserConn {
 	sessionToken: string;
 	openKey?: string;
 	alive: boolean;
+	sessionRequests: Set<string>;
+}
+
+interface PendingSessionClose {
+	id: string;
+	bridge: WebSocket;
+	finish: (error?: string) => void;
 }
 
 interface PendingModelRequest {
@@ -232,6 +246,10 @@ export class Hub {
 	private live = new Map<string, LiveAgent>();
 	private browsers = new Set<BrowserConn>();
 	private pendingModels = new Map<string, PendingModelRequest>();
+	private startingSession: { key: string; ready: (connected: boolean) => void } | undefined;
+	private pendingCloses = new Map<string, PendingSessionClose>();
+	private acceptedCloses = new Map<string, WebSocket>();
+	private sendingPrompts = new Map<string, number>();
 	private httpServer: Server | undefined;
 	private agentServer: Server | undefined;
 	private browserWss: WebSocketServer | undefined;
@@ -487,6 +505,8 @@ export class Hub {
 
 	async stop(): Promise<void> {
 		this.stopped = true;
+		this.startingSession?.ready(false);
+		for (const pending of this.pendingCloses.values()) pending.finish("The hub is stopping.");
 		for (const timer of [this.heartbeat, this.registryTimer, this.agentsTimer, this.pruneTimer, this.ephemeralTimer]) if (timer) clearTimeout(timer);
 		this.stats.stop();
 		const httpClosed = new Promise<void>((done) => (this.httpServer ? this.httpServer.close(() => done()) : done()));
@@ -973,9 +993,11 @@ export class Hub {
 		for (const agent of agents) {
 			if (agent.ephemeral && (names.get(agent.name) ?? 0) > 1) agent.name += ` · ${agent.key.slice(-8)}`;
 			agent.access = this.canChat(user, agent.key) ? "chat" : "view";
+			if (this.closeCandidate(user, agent.key)) agent.canCloseSession = true;
 		}
 		const teams = [...new Set(agents.flatMap((agent) => agent.teams))].sort((a, b) => a.localeCompare(b));
-		return { type: "agents", agents, teams };
+		const profiles = this.canManageSessions(user) ? this.options.config.sessionControls?.profiles.map(({ id, label }) => ({ id, label })) : undefined;
+		return { type: "agents", agents, teams, ...(profiles?.length ? { sessionControls: { profiles } } : {}) };
 	}
 
 	private send(ws: WebSocket, message: HubToBrowser | HubToBridge): void {
@@ -1089,6 +1111,10 @@ export class Hub {
 				return;
 			}
 			// Don't let history writes or a later close discard a reply already received.
+			if (key && message?.type === "sessionCloseResult") {
+				this.onSessionCloseReply(ws, key, message);
+				return;
+			}
 			if (key && (message?.type === "modelCatalogResult" || message?.type === "modelApplyResult")) {
 				this.onModelBridgeReply(ws, key, message);
 				return;
@@ -1111,6 +1137,9 @@ export class Hub {
 			const pending = this.bridgeTails.get(ws) ?? Promise.resolve();
 			const closedKey = key;
 			if (closedKey) {
+				const closing = this.pendingCloses.get(closedKey);
+				if (closing?.bridge === ws) closing.finish("The session disconnected before confirming shutdown.");
+				if (this.acceptedCloses.get(closedKey) === ws) this.acceptedCloses.delete(closedKey);
 				const owned = this.live.get(closedKey)?.ws === ws;
 				const recorded = owned && this.activeAgent(closedKey) !== undefined;
 				if (owned) {
@@ -1180,6 +1209,9 @@ export class Hub {
 			} else this.rememberEphemeral(message.sessionId);
 			this.scheduleEphemeralExpiry();
 			this.send(ws, { type: "welcome", protocol: PROTOCOL_VERSION });
+			if (this.startingSession?.key === message.sessionId && message.ephemeral === true && !reg && this.activeAgent(message.sessionId)?.ws === ws) {
+				this.startingSession.ready(true);
+			}
 			this.scheduleAgents();
 			return message.sessionId;
 		}
@@ -1395,6 +1427,102 @@ export class Hub {
 		return { id: author.id.slice(0, 64), name: author.name.slice(0, 64), origin };
 	}
 
+	// ── ephemeral lifecycle controls ───────────────────────────────────────────
+
+	private canManageSessions(user: string): boolean {
+		const { access, users, sessionControls } = this.options.config;
+		return !this.stopped && this.registryHealthy && this.ephemeralPolicy.enabled && Object.hasOwn(users, user) &&
+			sessionControls?.users.includes(user) === true && levelFor(access, user, undefined, Object.keys(users).length) === "chat";
+	}
+
+	private sessionClosing(key: string): boolean {
+		const bridge = this.live.get(key)?.ws;
+		return bridge !== undefined && (this.pendingCloses.get(key)?.bridge === bridge || this.acceptedCloses.get(key) === bridge);
+	}
+
+	private closeCandidate(user: string, key: string): LiveAgent | undefined {
+		if (!this.canManageSessions(user) || this.registry.has(key) || this.pendingCloses.has(key) || this.sessionClosing(key) ||
+			this.sendingPrompts.has(key) || !this.canChat(user, key)) return undefined;
+		const live = this.activeAgent(key);
+		if (!live?.ephemeral || live.ws.readyState !== WebSocket.OPEN || live.status.sessionClose !== true ||
+			live.status.busy !== false || live.status.waitingForInput || (live.status.jobs ?? 0) > 0 || (live.status.watches ?? 0) > 0 ||
+			(live.status.subagents ?? 0) > 0) return undefined;
+		if ([...this.pendingModels.values()].some((pending) => pending.agentKey === key && pending.type === "modelApplyResult")) return undefined;
+		return live;
+	}
+
+	private async handleSessionControl(browser: BrowserConn, request: Extract<BrowserToHub, { type: "startSession" | "closeSession" }>): Promise<void> {
+		const user = browser.user.id;
+		const { requestId } = request;
+		if (typeof requestId !== "string" || !/^[\w-]{1,80}$/.test(requestId) || browser.sessionRequests.has(requestId)) return;
+		browser.sessionRequests.add(requestId);
+		if (browser.sessionRequests.size > MAX_SESSION_REQUEST_IDS) browser.sessionRequests.delete(browser.sessionRequests.values().next().value!);
+		const action = request.type === "startSession" ? "start" : "close";
+		const respond = (error?: string, agentKey?: string): void => {
+			if (this.browserAuthenticated(browser)) this.send(browser.ws, { type: "sessionControlResult", requestId, action, ok: !error, ...(error ? { error } : {}), ...(agentKey ? { agentKey } : {}) });
+		};
+		if (!this.canManageSessions(user)) return respond("You don't have permission to manage ephemeral sessions.");
+		await this.syncRegistry();
+		if (!this.browserAuthenticated(browser) || !this.canManageSessions(user)) return respond("Permission to manage sessions changed.");
+
+		if (request.type === "closeSession") {
+			const key = request.agentKey;
+			if (!isValidAgentKey(key)) return respond("Unknown session.");
+			const agent = this.closeCandidate(user, key);
+			if (!agent) return respond("That session can't be closed. It must be an idle, connected ephemeral session with an updated bridge.");
+			if (this.pendingCloses.size >= 8) return respond("Wait for pending closes to finish.");
+			const error = await new Promise<string | undefined>((resolveClose) => {
+				const id = randomUUID();
+				const finish = (reason?: string): void => {
+					clearTimeout(timer);
+					if (this.pendingCloses.get(key)?.id === id) this.pendingCloses.delete(key);
+					this.scheduleAgents();
+					resolveClose(reason);
+				};
+				const timer = setTimeout(() => finish("No shutdown confirmation. Check the session before retrying."), SESSION_CLOSE_TIMEOUT_MS);
+				timer.unref();
+				this.pendingCloses.set(key, { id, bridge: agent.ws, finish });
+				this.scheduleAgents();
+				this.send(agent.ws, { type: "sessionClose", requestId: id, expiresAt: Date.now() + SESSION_CLOSE_TIMEOUT_MS - 500 });
+			});
+			return respond(this.canManageSessions(user) ? error : "Permission to manage sessions changed.");
+		}
+
+		const settings = this.options.config.sessionControls;
+		const profile = settings?.profiles.find((p) => p.id === request.profileId);
+		if (!settings || !profile) return respond("Unknown session profile.");
+		if (this.startingSession) return respond("A session is already starting. Wait for it to connect.");
+		const key = randomUUID();
+		let ready!: (value: boolean) => void;
+		const connected = new Promise<boolean>((resolveReady) => { ready = resolveReady; });
+		this.startingSession = { key, ready };
+		const timer = setTimeout(() => ready(false), SESSION_START_TIMEOUT_MS);
+		timer.unref();
+		try {
+			const authorized = () => this.options.config.sessionControls === settings && this.browserAuthenticated(browser) && this.canManageSessions(user);
+			await (this.options.sessionLaunch ?? launchSession)({ paths: this.options.paths, settings, profile, key, authorized });
+			if (!(await connected)) return respond("Pi was launched but didn't connect. Check the host terminal before retrying.");
+			if (authorized() && this.canSee(user, key) && this.activeAgent(key) && !this.registry.has(key)) return respond(undefined, key);
+			return respond("The session is no longer available to you.");
+		} catch (error) {
+			return respond(error instanceof SessionLaunchError ? error.message : "The session could not be started.");
+		} finally {
+			clearTimeout(timer);
+			this.startingSession = undefined;
+		}
+	}
+
+	private onSessionCloseReply(ws: WebSocket, key: string, reply: SessionCloseReply): void {
+		const pending = this.pendingCloses.get(key);
+		if (!pending || pending.bridge !== ws || pending.id !== reply.requestId || this.live.get(key)?.ws !== ws) return;
+		if (reply.ok === true) {
+			this.acceptedCloses.set(key, ws);
+			pending.finish();
+		} else pending.finish(reply.reason === "busy" ? "Pi is not idle. Wait for it to finish before closing."
+			: reply.reason === "registered" ? "This session is now registered and cannot be closed here."
+				: "The Pi session couldn't accept a shutdown request.");
+	}
+
 	// ── model picker request routing ───────────────────────────────────────────
 
 	private forwardModelRequest(browser: BrowserConn, message: ModelRequest & { agentKey: string }): void {
@@ -1405,6 +1533,7 @@ export class Hub {
 		const user = browser.user.id;
 		if (!Object.hasOwn(this.options.config.users, user) || !this.canSee(user, agentKey)) return fail("Unknown agent");
 		if (!this.canChat(user, agentKey)) return fail("This agent is read-only for you.");
+		if (this.sessionClosing(agentKey)) return fail("This session is closing.");
 		const agent = this.activeAgent(agentKey);
 		if (!agent || agent.ws.readyState !== WebSocket.OPEN) return fail("This agent is not connected.");
 		if (agent.status.modelPicker !== true) return fail("Reload this agent to use the model picker.");
@@ -1472,7 +1601,7 @@ export class Hub {
 	}
 
 	private onBrowserConnection(ws: WebSocket, user: UserInfo, sessionToken: string): void {
-		const browser: BrowserConn = { ws, user, sessionToken, alive: true };
+		const browser: BrowserConn = { ws, user, sessionToken, alive: true, sessionRequests: new Set() };
 		this.browsers.add(browser);
 		const users = Object.fromEntries(Object.entries(this.options.config.users).map(([id, entry]) => [id, entry.displayName]));
 		this.send(ws, { type: "hello", user, protocol: PROTOCOL_VERSION, users, modelFavorites: this.store.modelFavorites(user.id) });
@@ -1519,6 +1648,10 @@ export class Hub {
 		const keyOf = (value: unknown): string | undefined => (isValidAgentKey(value) ? value : undefined);
 
 		switch (message.type) {
+			case "startSession":
+			case "closeSession":
+				await this.handleSessionControl(browser, message);
+				return;
 			case "modelCatalog":
 			case "modelApply":
 				this.forwardModelRequest(browser, message);
@@ -1583,29 +1716,39 @@ export class Hub {
 				if (text.length > MAX_TEXT_CHARS) return fail(`Message too long (max ${MAX_TEXT_CHARS} characters)`);
 				const live = this.activeAgent(key);
 				if (!live) return fail("This agent is not connected to the web UI");
-
-				let replyTo: ChatMessage["replyTo"];
-				if (typeof message.replyToMessageId === "string") {
-					const target = await this.store.getMessage(key, message.replyToMessageId);
-					if (!this.browserAuthenticated(browser) || !this.canChat(user.id, key) || this.activeAgent(key) !== live) return;
-					if (target) {
-						const mark = this.store.marksFor(key, user.id).find((m) => m.messageId === target.id && m.state === "set" && m.kind !== "bookmark");
-						replyTo = { messageId: target.id, title: mark?.title ? excerpt(mark.title) : replyExcerpt(target.text) };
-						// A reply answers the review for everyone; "Reviewed" is the personal dismissal.
-						if (!message.keepMark && this.store.answerFlags(key, target.id, user.id).length > 0) this.broadcastMarks(key);
+				const allowed = () => this.browserAuthenticated(browser) && this.canChat(user.id, key) && this.activeAgent(key) === live && !this.sessionClosing(key);
+				if (!allowed()) return fail("This session is closing.");
+				// Reserve delivery before the first await. Don't accept a close in
+				// the middle of persisting and forwarding this prompt.
+				this.sendingPrompts.set(key, (this.sendingPrompts.get(key) ?? 0) + 1);
+				try {
+					let replyTo: ChatMessage["replyTo"];
+					if (typeof message.replyToMessageId === "string") {
+						const target = await this.store.getMessage(key, message.replyToMessageId);
+						if (!allowed()) return;
+						if (target) {
+							const mark = this.store.marksFor(key, user.id).find((m) => m.messageId === target.id && m.state === "set" && m.kind !== "bookmark");
+							replyTo = { messageId: target.id, title: mark?.title ? excerpt(mark.title) : replyExcerpt(target.text) };
+							// A reply answers the review for everyone; "Reviewed" is the personal dismissal.
+							if (!message.keepMark && this.store.answerFlags(key, target.id, user.id).length > 0) this.broadcastMarks(key);
+						}
 					}
+					if (!allowed()) return;
+					const author: MessageAuthor = { id: user.id, name: user.displayName, origin: "web" };
+					const stored = await this.appendAndBroadcast(key, { role: "user", text, author, ...(replyTo ? { replyTo } : {}) });
+					if (!allowed()) return;
+					this.send(live.ws, {
+						type: "prompt",
+						messageId: stored.id,
+						author,
+						text,
+						...(replyTo ? { replyTo: { title: replyTo.title } } : {}),
+					});
+				} finally {
+					const count = this.sendingPrompts.get(key) ?? 1;
+					if (count === 1) this.sendingPrompts.delete(key);
+					else this.sendingPrompts.set(key, count - 1);
 				}
-				if (!this.browserAuthenticated(browser) || !this.canChat(user.id, key) || this.activeAgent(key) !== live) return;
-				const author: MessageAuthor = { id: user.id, name: user.displayName, origin: "web" };
-				const stored = await this.appendAndBroadcast(key, { role: "user", text, author, ...(replyTo ? { replyTo } : {}) });
-				if (!this.browserAuthenticated(browser) || !this.canChat(user.id, key) || this.activeAgent(key) !== live) return;
-				this.send(live.ws, {
-					type: "prompt",
-					messageId: stored.id,
-					author,
-					text,
-					...(replyTo ? { replyTo: { title: replyTo.title } } : {}),
-				});
 				return;
 			}
 			case "mark": {

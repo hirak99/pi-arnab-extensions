@@ -33,7 +33,7 @@ export interface Fixture {
 export async function fixture(
 	existingDir?: string,
 	existingRegistry?: { agents: RegistryAgent[] },
-	extra: Partial<HubOptions> & { access?: AccessConfig; serverStats?: ConsoleConfig["serverStats"]; push?: ConsoleConfig["push"]; serverName?: string; toolDetails?: boolean; messageDetails?: boolean } = {},
+	extra: Partial<HubOptions> & { access?: AccessConfig; sessionControls?: ConsoleConfig["sessionControls"]; serverStats?: ConsoleConfig["serverStats"]; push?: ConsoleConfig["push"]; serverName?: string; toolDetails?: boolean; messageDetails?: boolean } = {},
 ): Promise<Fixture> {
 	const dir = existingDir ?? (await mkdtemp(join(tmpdir(), "pwu-")));
 	const paths = consolePaths(dir);
@@ -50,6 +50,7 @@ export async function fixture(
 			johnny: { displayName: "Johnny", passwordHash: await hashPassword("johnny-password") },
 		},
 		...(extra.access ? { access: extra.access } : {}),
+		...(extra.sessionControls ? { sessionControls: extra.sessionControls } : {}),
 		history: { maxMessagesPerAgent: 50 },
 		serverStats: extra.serverStats ?? DEFAULT_CONFIG.serverStats,
 		push: extra.push ?? DEFAULT_CONFIG.push,
@@ -57,6 +58,7 @@ export async function fixture(
 		messageDetails: extra.messageDetails ?? DEFAULT_CONFIG.messageDetails,
 	};
 	delete extra.access;
+	delete extra.sessionControls;
 	delete extra.serverStats;
 	delete extra.push;
 	delete extra.serverName;

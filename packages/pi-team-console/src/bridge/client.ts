@@ -19,6 +19,7 @@ export interface BridgeClientOptions {
 	ephemeral?: true;
 	onPrompt: (prompt: PromptFromWeb) => void;
 	onModelRequest?: (request: ModelRequest) => void;
+	onSessionClose?: (requestId: string, expiresAt: number, current: () => boolean) => void;
 	onConnectionChange?: (connected: boolean) => void;
 	onHubError?: (message: string) => void;
 	reconnectBaseMs?: number;
@@ -74,7 +75,7 @@ export class BridgeClient {
 			this.ws.send(JSON.stringify(message));
 			return;
 		}
-		if (message.type === "status" || message.type === "hello" || message.type === "modelCatalogResult" || message.type === "modelApplyResult") return;
+		if (message.type === "status" || message.type === "hello" || message.type === "modelCatalogResult" || message.type === "modelApplyResult" || message.type === "sessionCloseResult") return;
 		this.outbox.push(message);
 		if (this.outbox.length > MAX_OUTBOX) this.outbox.shift();
 	}
@@ -151,6 +152,8 @@ export class BridgeClient {
 				this.options.onPrompt(message);
 			} else if (message.type === "modelCatalog" || message.type === "modelApply") {
 				this.options.onModelRequest?.(message);
+			} else if (message.type === "sessionClose") {
+				this.options.onSessionClose?.(message.requestId, message.expiresAt, () => this.ws === ws && this.ready && ws.readyState === WebSocket.OPEN);
 			} else if (message.type === "flagResult" || message.type === "usersResult") {
 				const entry = this.pending.get(message.requestId);
 				if (entry) {
