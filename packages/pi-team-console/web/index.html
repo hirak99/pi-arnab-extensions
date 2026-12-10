@@ -48,6 +48,9 @@
   <div class="backdrop" id="backdrop"></div>
   <aside id="sidebar">
     <div class="search"><input id="q" placeholder="Search agents…" autocomplete="off"></div>
+    <div class="filters" id="teamchips"></div>
+    <div class="filters" id="statuschips"></div>
+    <div id="agentlist"></div>
     <div class="session-start" id="session-start" hidden>
       <button class="session-action" id="session-new" type="button" aria-expanded="false" aria-controls="session-chooser">New session</button>
       <form class="session-chooser" id="session-chooser" hidden>
@@ -56,17 +59,17 @@
         <button class="session-action" id="session-submit" type="submit">Start</button>
       </form>
     </div>
-    <div class="filters" id="teamchips"></div>
-    <div class="filters" id="statuschips"></div>
-    <div id="agentlist"></div>
     <div class="all-toggle" id="count"></div>
   </aside>
 
   <!-- The agent's name and status line sit above both the chat and its board, because the board is the agent's too. -->
   <div class="agentbar" id="agentbar">
     <div class="chead" id="chead">
+      <div class="chead-primary">
+        <h1 class="orig" id="chead-title">No agent selected</h1>
+        <button class="session-action session-close" id="session-close" type="button" hidden>Close session</button>
+      </div>
       <div class="chead-details" id="chead-details"></div>
-      <button class="session-action session-close" id="session-close" type="button" hidden>Close session</button>
     </div>
     <div class="statuswrap">
       <div class="status" id="status" hidden>
