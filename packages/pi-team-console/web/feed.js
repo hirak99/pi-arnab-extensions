@@ -1,6 +1,7 @@
 // Chat feed: message rendering, marks, folding, scrolling, older-history paging, read cursor.
 import { store, send, emit, nameOf, agentLabel, selectedAgent, toast } from "./store.js";
 import { chipClasses, stateText, toggleOpenTool } from "./tool-format.js";
+import { toolChipText } from "./subagent-models.js";
 import { latestLabel, liveAction, needsMoreNewer, showLatest, wantsNewer } from "./history-window.js";
 import { esc, renderInline, renderMarkdown, stripTagLine, parseTags, fmtTime, dur } from "./render.js";
 
@@ -148,8 +149,9 @@ function feedHtml() {
 				const c = list[i];
 				const open = Boolean(c.tool) && store.openTool === c.id;
 				const attrs = c.tool ? ` data-tid="${esc(c.id)}" role="button" tabindex="0" aria-expanded="${open}"` : "";
-				const text = c.tool?.label ?? c.text;
-				chips += `<span class="${chipClasses(c.tool, open)}"${attrs} title="${esc(text)}">${esc(text)}${c.tool?.state === "error" ? " ✗" : ""}</span>`;
+				const text = toolChipText(c);
+				const title = c.tool?.subagentModels?.length ? `${c.tool.label ?? c.text}\n${c.tool.subagentModels.join(", ")}` : text;
+				chips += `<span class="${chipClasses(c.tool, open)}"${attrs} title="${esc(title)}">${esc(text)}${c.tool?.state === "error" ? " ✗" : ""}</span>`;
 				if (open) details += toolDetailHtml(c);
 			}
 			i--;
@@ -180,8 +182,10 @@ function toggleTool(id) {
 /** The panel under a clicked chip: the tool, when it started, how it went, and the exact command or arguments. */
 function toolDetailHtml(m) {
 	const t = m.tool;
+	const models = t.subagentModels ?? [];
 	return (
 		`<div class="tdetail"><div class="thead"><b>${esc(t.label ?? m.text)}</b><br>${esc(t.name)} · started ${esc(fmtTime(m.ts))} · ${esc(stateText(t))}</div>` +
+		(models.length ? `<div class="tdetail-models">${models.length === 1 ? "Model" : "Models"}: ${esc(models.join(", "))}</div>` : "") +
 		(t.detail ? `<pre>${esc(t.detail)}</pre>` : `<div class="tnone">No arguments were recorded for this call.</div>`) +
 		"</div>"
 	);

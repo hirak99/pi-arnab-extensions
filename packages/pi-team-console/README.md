@@ -307,7 +307,7 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
 - **Status bar**: idle/busy and current tool, running jobs, watchers and
   subagents, model and thinking level, context usage. Tapping the jobs,
   watchers or subagents pill opens a list of what is running (name, how long,
-  and for subagents their type and tokens used so far, cache reads excluded);
+  and for subagents their type, effective model, and tokens used so far, cache reads excluded);
   tapping the context pill shows the exact numbers (tokens used of the window,
   tokens left, model; "unknown" right after a compaction, until the next
   response; it is Pi's estimate, so it can differ a little from the provider's
@@ -316,6 +316,12 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   "…and N more" beyond that. Watcher commands are never sent, only name, mode
   and interval. Jobs and watchers are named by the `pi-background-jobs` and
   `pi-watch` status APIs; subagents by the `subagents:*` events.
+- **Subagent models**: the top status bar and inline `Agent` and
+  `SubagentWorkflow` chips show reported models, not requested launch settings.
+  The labels appear once the subagent has reported work. Hover or open a chip
+  for the full reported names. If some running subagents have not reported a
+  model, the status bar shows `…` after the models it knows. Inline labels stay
+  in chat history after the subagent finishes.
 - **Tasks**: a ☑️ pill ("N open tasks") and a sidebar chip count the agent's
   open tasks (pending or in progress). Tapping the pill lists them: in progress
   first, then pending (with `› blocked by #N` for open blockers and the owner),

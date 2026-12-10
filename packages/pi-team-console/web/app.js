@@ -12,6 +12,7 @@ import { fmtCount, hasContext, limitTick } from "./context-format.js";
 import { createModelPicker } from "./model-picker.js";
 import { initStats, renderStatsBar } from "./stats.js";
 import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, itemsOf } from "./running.js";
+import { subagentCountText } from "./subagent-models.js";
 
 const $ = (id) => document.getElementById(id);
 let modelSocketReady = false;
@@ -65,7 +66,10 @@ function renderStatus() {
 		else if (a.state === "idle") pills.push(`<span class="pill idle">● Idle${a.idleSince ? ` · ${esc(dur(a.idleSince))}` : ""}</span>`);
 		else pills.push('<span class="pill">● Offline</span>');
 		for (const kind of ["jobs", "watches", "subagents", "tasks"]) {
-			if (a[KINDS[kind].count] > 0) pills.push(runPill(a, kind, "", `${KINDS[kind].icon} ${countText(a, kind)}`));
+			if (a[KINDS[kind].count] > 0) {
+				const label = kind === "subagents" ? subagentCountText(a) : countText(a, kind);
+				pills.push(runPill(a, kind, kind === "subagents" ? " subagent-pill" : "", `${KINDS[kind].icon} ${esc(label)}`));
+			}
 		}
 		if (hasContext(a)) {
 			const open = store.runOpen === "context";

@@ -2,6 +2,7 @@
 import { store, on, selectedAgent } from "./store.js";
 import { esc } from "./render.js";
 import { contextLines, hasContext } from "./context-format.js";
+import { modelLabel } from "./model-label.js";
 
 export const KINDS = {
 	jobs: { icon: "🧵", one: "job", many: "jobs", count: "jobs", items: "jobItems" },
@@ -51,6 +52,7 @@ export function itemText(item, now = Date.now()) {
 	if (item.subject) return [`${TASK_GLYPH[item.state] ?? "◻"} #${item.id} ${item.subject}`, ...taskMeta(item)].join(" ");
 	const parts = [item.name];
 	if (item.detail) parts.push(item.detail);
+	if (item.model) parts.push(item.model);
 	if (typeof item.startedAt === "number") parts.push(elapsed(item.startedAt, now));
 	if (item.tokens > 0) parts.push(`${fmtTokens(item.tokens)} tokens`);
 	return parts.join(" · ");
@@ -83,8 +85,8 @@ function listHtml(agent, kind, now) {
 				return `<li class="task ${esc(item.state)}"><span class="tglyph">${TASK_GLYPH[item.state] ?? "◻"}</span><span class="rname">#${esc(item.id)} ${esc(item.subject)}</span>${meta.length ? `<span class="rmeta">${esc(meta.join(" · "))}</span>` : ""}</li>`;
 			}
 			const indent = item.depth > 1 ? ` style="margin-left:${(Math.min(item.depth, 6) - 1) * 14}px"` : "";
-			const meta = [item.detail, typeof item.startedAt === "number" ? elapsed(item.startedAt, now) : "", item.tokens > 0 ? `${fmtTokens(item.tokens)} tokens` : ""].filter(Boolean);
-			return `<li${indent}><span class="rname">${esc(item.name)}</span>${meta.length ? `<span class="rmeta">${esc(meta.join(" · "))}</span>` : ""}</li>`;
+			const meta = [item.detail, modelLabel(item.model), typeof item.startedAt === "number" ? elapsed(item.startedAt, now) : "", item.tokens > 0 ? `${fmtTokens(item.tokens)} tokens` : ""].filter(Boolean);
+			return `<li${indent}><span class="rname">${esc(item.name)}</span>${meta.length ? `<span class="rmeta"${item.model ? ` title="${esc(item.model)}"` : ""}>${esc(meta.join(" · "))}</span>` : ""}</li>`;
 		})
 		.join("");
 	const more = totalOf(agent, kind) - items.length;
