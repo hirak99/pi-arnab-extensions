@@ -135,7 +135,6 @@ function applyPendingAgent() {
 	}
 }
 
-let firstAgents = true;
 function handle(m) {
 	switch (m.type) {
 		case "hello":
@@ -162,9 +161,10 @@ function handle(m) {
 			store.teams = m.teams ?? [];
 			modelSocketReady = true;
 			modelPicker.pruneCache(m.agents);
-			if (firstAgents) {
-				firstAgents = false;
-				if (store.selected && !store.agents.some((a) => a.key === store.selected)) store.selected = null;
+			if (store.selected && !selectedAgent()) {
+				selectAgent(null);
+				applyPendingAgent();
+				break;
 			}
 			renderSidebar();
 			renderChatHeader();
@@ -258,7 +258,7 @@ function connect() {
 		$("banner").hidden = true;
 		store.openedKey = null;
 		resetRead();
-		ensureOpen();
+		// Wait for the new socket's agent list before opening a previously selected session.
 	};
 	socket.onmessage = (e) => {
 		if (!active || socket !== ws) return;
@@ -295,7 +295,6 @@ function showApp(user) {
 		wire();
 	}
 	renderUser();
-	firstAgents = true;
 	active = true;
 	renderAll();
 	connect();

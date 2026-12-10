@@ -109,7 +109,8 @@ export function selectAgent(key) {
 	}
 	emit("beforeSelect", store.selected);
 	store.selected = key;
-	localStorage.setItem("pi-team-console.selected", key);
+	if (key) localStorage.setItem("pi-team-console.selected", key);
+	else localStorage.removeItem("pi-team-console.selected");
 	store.messages = [];
 	store.marks = [];
 	store.markIndex = new Map();
@@ -123,7 +124,12 @@ export function selectAgent(key) {
 	store.loaded = false;
 	store.quote = null;
 	store.shownMsg = null;
-	document.body.classList.remove("show-agents", "show-board");
-	if (send({ type: "open", agentKey: key })) store.openedKey = key;
+	if (key) {
+		document.body.classList.remove("show-agents", "show-board");
+		if (send({ type: "open", agentKey: key })) store.openedKey = key;
+	} else {
+		store.openedKey = null;
+		document.body.classList.remove("show-board");
+	}
 	emit("select", key);
 }

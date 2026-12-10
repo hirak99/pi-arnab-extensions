@@ -1,4 +1,4 @@
-// Agent list: search, team/status filters, pinned section, rows.
+// Agent list: search, team/status filters, groups, rows.
 import { titleFor, waitingText, inputWaitText } from "./running.js";
 import { store, send, selectAgent } from "./store.js";
 import { esc, dur, plainInline } from "./render.js";
@@ -6,6 +6,8 @@ import { modelLabel } from "./model-label.js";
 
 const label = (a) => a.alias || a.name;
 const $ = (id) => document.getElementById(id);
+const OTHER_TOGGLE = "[data-other-toggle]";
+let otherOpen = false;
 
 function visible(a) {
 	const { team, needs, unread, q } = store.filters;
@@ -54,24 +56,34 @@ function row(a) {
 
 export function renderSidebar() {
 	const sort = (x, y) => label(x).toLowerCase().localeCompare(label(y).toLowerCase());
-	const list = store.agents.filter(visible).sort(sort);
-	// Muted agents leave the main list for a collapsed section at the bottom. Their open
-	// reviews and highlights still count (chips, Needs you, the tab title), so the section
-	// header shows them too, and it opens by itself when something there is being looked for.
-	const muted = list.filter((a) => a.muted);
-	const active = list.filter((a) => !a.muted);
-	const pinned = active.filter((a) => a.pinned);
-	const rest = active.filter((a) => !a.pinned);
+	const selectedSession = (a) => a.ephemeral && a.key === store.selected;
+	const list = store.agents.filter((a) => visible(a) || selectedSession(a)).sort(sort);
+	// Muted team agents keep their separate section. Sessions instead keep their
+	// Pinned or Other placement when muted, with the same muted row styling.
+	const muted = list.filter((a) => !a.ephemeral && a.muted);
+	const pinned = list.filter((a) => a.pinned && (!a.muted || a.ephemeral));
+	const rest = list.filter((a) => !a.ephemeral && !a.muted && !a.pinned);
+	const other = list.filter((a) => a.ephemeral && !a.pinned);
 	let html = "";
 	if (pinned.length) html += `<div class="section">Pinned</div>${pinned.map(row).join("")}`;
 	if (rest.length) html += (pinned.length ? '<div class="section">Agents</div>' : "") + rest.map(row).join("");
+	if (other.length) {
+		const { team, needs, unread, q } = store.filters;
+		const keepOpen = team !== "All" || needs || unread || q.trim() !== "" || other.some(selectedSession);
+		const open = otherOpen || keepOpen;
+		html += `<div class="section mutedhead" data-other-toggle role="button" tabindex="0" aria-expanded="${open}" aria-controls="other-sessions" aria-disabled="${keepOpen}"><span aria-hidden="true">${open ? "▾" : "▸"}</span> Other sessions · ${other.length}</div>` +
+			`<div id="other-sessions"${open ? "" : " hidden"}>${open ? other.map(row).join("") : ""}</div>`;
+	}
 	if (muted.length) {
 		const flags = muted.reduce((n, a) => n + (a.flags > 0 ? 1 : 0), 0);
 		const open = store.mutedOpen || store.filters.needs || store.filters.q.trim() !== "" || muted.some((a) => a.key === store.selected);
 		const badge = flags > 0 ? ` <span class="chip flag">⚑ ${flags}</span>` : "";
 		html += `<div class="section mutedhead" data-muted-toggle="1">${open ? "▾" : "▸"} Muted · ${muted.length}${badge}</div>${open ? muted.map(row).join("") : ""}`;
 	}
-	$("agentlist").innerHTML = html || '<div class="empty">No agents match these filters.</div>';
+	const agentlist = $("agentlist");
+	const otherFocused = document.activeElement?.matches(OTHER_TOGGLE);
+	agentlist.innerHTML = html || '<div class="empty">No agents match these filters.</div>';
+	if (otherFocused) agentlist.querySelector(OTHER_TOGGLE)?.focus({ preventScroll: true });
 	$("count").textContent = `${list.length} of ${store.agents.length} agents`;
 
 	const teams = ["All", ...store.teams, "Unassigned"];
@@ -90,7 +102,20 @@ export function initSidebar() {
 		store.filters.q = e.target.value;
 		renderSidebar();
 	});
+	$("sidebar").addEventListener("keydown", (e) => {
+		const toggle = e.target.closest(OTHER_TOGGLE);
+		if (toggle && (e.key === "Enter" || e.key === " ")) {
+			e.preventDefault();
+			toggle.click();
+		}
+	});
 	$("sidebar").addEventListener("click", (e) => {
+		const toggle = e.target.closest(OTHER_TOGGLE);
+		if (toggle) {
+			if (toggle.getAttribute("aria-disabled") === "true") return;
+			otherOpen = !otherOpen;
+			return renderSidebar();
+		}
 		const team = e.target.closest("[data-team]");
 		if (team) {
 			store.filters.team = team.dataset.team;

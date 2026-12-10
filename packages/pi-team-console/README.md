@@ -42,21 +42,20 @@ want one.)
 `--password-stdin` reads the password from stdin for scripting. Passwords need
 at least 10 characters and are stored only as scrypt hashes.
 
-Every Pi session on the machine connects automatically once
-`~/.pi/agent/pi-team-console/config.json` exists, so remotely created agents show up
-with no per-project step. With no config the extension does nothing. Existing
-sessions pick it up on their next `/reload`.
+Top-level Pi TUI and RPC sessions connect automatically once
+`~/.pi/agent/pi-team-console/config.json` exists. No per-project setup is
+required. Existing sessions pick up bridge changes on their next `/reload`.
 
-- Only the main session of a Pi process connects. Subagents run as child
-  sessions in the same process and are deliberately never shown.
+- Child sessions (including subagents) and print/JSON runs do not connect.
+  Start Pi with `PI_TEAM_CONSOLE=off` to opt a process out of the bridge.
 - `/web stop` disconnects one session until its next start or reload;
   `/web start` reconnects it; `/web status` shows the state.
 - The bridge reconnects quietly if the hub is down, buffers up to 200 messages
   while disconnected, and survives `/reload`.
-- Only agents in the team registry (matched by Pi session id) are shown and
-  recorded, with their registry name and team tags. A session that is not
-  registered stays hidden and nothing it says is stored, until it registers;
-  output from before that is not recovered.
+- Registered agents use their registry name and team tags. Unregistered TUI
+  and RPC sessions with an updated bridge appear under **Other sessions** for
+  users with access. Their initial label is the working directory's basename.
+  No history from before the bridge connected is recovered.
 - An agent that left the registry, is not connected, and has been silent for 30
   days has its history, images, marks, alias and pins deleted. Registered and
   connected agents are never pruned. Images of messages trimmed out of the
@@ -148,10 +147,35 @@ The most specific grant wins: the agent's own id, then its teams (several
 matching teams give the highest level, so one more team never removes access),
 then the user's grant for the class (`agents`: agents in the team registry),
 then `access.default`, then the built-in default. Agents are named by team agent
-id, as listed by `team_list_agents`; teams by team name (lower case). `ephemeral`
-is for sessions outside the team registry; it is accepted now and takes effect
-when those sessions are shown (a console with a single user will then show them
-to that user).
+id, as listed by `team_list_agents`; teams by team name (lower case). For
+unregistered sessions, the `ephemeral` class defaults to `chat` on a single-user
+console and `none` on a multi-user console. Grant it to individual users via
+`access.users.<id>.ephemeral`, or set `access.default.ephemeral`.
+
+### Unregistered session visibility and retention
+
+The hub records conversations from eligible unregistered sessions, even when
+no web user has access. Start Pi with `PI_TEAM_CONSOLE=off` to keep that process
+out of the console and its history entirely.
+
+After disconnect, an unregistered session remains visible for **30 seconds**.
+An open review keeps it visible to the recipient for up to **24 hours**. A pin
+keeps the offline row visible to the user who pinned it and preserves the
+session's history beyond 24 hours while any pin remains. Neither a review nor a
+pin grants access. Once retention expires with no pins, the hub deletes the
+history, images and related state. These rules don't affect Pi's own transcripts.
+
+If the session later runs `team_register`, its team access rules apply to its
+entire retained history, including earlier messages, images, and cards. People
+who couldn't see it before may gain access. Registering after expiry deletion
+has started does not recover expired history.
+
+Override these defaults with `"ephemeral": { "enabled": true, "graceSeconds": 30,
+"retentionHours": 24 }` inside `access`. Set `enabled` to `false` to stop admitting,
+showing or recording unregistered sessions; regular team agents are unaffected.
+`graceSeconds` accepts 0–3600, and `retentionHours` accepts 1–720.
+
+### Applying access changes
 
 Mistakes never grant by accident: an unknown key, user, level or malformed id
 rejects the whole config on reload, and the previous one stays in force. The user
