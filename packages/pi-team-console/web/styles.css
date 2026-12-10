@@ -128,10 +128,50 @@ main { grid-column:2; grid-row:4; display:grid; grid-template-rows:minmax(0,1fr)
 .pencil { color:var(--muted); font-size:13px; cursor:pointer; margin-left:4px; }
 .pencil:hover { color:var(--text); }
 .status { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px 20px; background:var(--panel2); border-bottom:1px solid var(--line); font-size:13px; }
-.status:empty { display:none; }
+.status-pills { display:contents; }
 .pill { display:inline-flex; align-items:center; gap:6px; padding:2px 10px; border-radius:999px; background:var(--panel); border:1px solid var(--line); color:var(--muted); }
 .pill.run { cursor:pointer; }
 .pill.run:hover, .pill.open { border-color:var(--accent, #5b8def); }
+.model-chip { min-width:0; max-width:min(260px, 76vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#model-readonly { display:inline-block; }
+#model-label { overflow:hidden; text-overflow:ellipsis; }
+button.model-chip:hover, button.model-chip[aria-expanded="true"] { border-color:var(--accent); color:var(--text); }
+.mp-chevron { width:6px; height:6px; flex:none; border:solid currentColor; border-width:0 1px 1px 0; transform:translateY(-2px) rotate(45deg); }
+[aria-expanded="true"] > .mp-chevron { transform:translateY(1px) rotate(225deg); }
+.model-picker { position:fixed; z-index:42; display:flex; flex-direction:column; overflow:auto; overscroll-behavior:contain; background:var(--panel); border:1px solid #435779; border-radius:12px; box-shadow:0 16px 40px #0009; font-size:13px; }
+.model-picker :focus-visible, .model-chip:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.mp-top { padding:8px 12px 4px; flex:none; }
+.mp-heading, .mp-catalog, .mp-settings, .mp-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.mp-heading { margin-bottom:6px; }
+.mp-heading h2 { font-size:15px; margin:0; }
+.mp-icon, .mp-action, .model-picker select { border:1px solid var(--line); border-radius:7px; background:var(--panel2); color:var(--text); }
+.mp-icon { width:32px; min-height:32px; flex:none; padding:0; color:var(--muted); font-size:18px; line-height:1; }
+.mp-action { flex:none; padding:4px 8px; }
+.mp-icon:hover, .mp-action:hover { border-color:var(--accent); }
+.model-picker [aria-disabled="true"], .model-picker :disabled { opacity:.6; cursor:not-allowed; }
+#model-search { width:100%; padding:6px 9px; border:1px solid #435779; border-radius:7px; background:var(--bg); color:var(--text); font:inherit; }
+.mp-catalog { margin-top:5px; }
+#model-feedback { margin:0; color:var(--muted); font-size:12px; }
+.mp-list { min-height:min(84px, 17vh); overflow:auto; overscroll-behavior:contain; padding:0 7px 6px; }
+.mp-group-label { padding:5px 6px 3px; color:var(--muted); font-size:11px; font-weight:650; overflow-wrap:anywhere; }
+.mp-row { display:flex; gap:4px; margin-bottom:1px; align-items:stretch; }
+.mp-row-button { min-width:0; flex:1; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 6px; align-items:center; min-height:33px; text-align:left; padding:4px 7px; border:1px solid transparent; border-radius:7px; background:none; color:var(--text); }
+.mp-row-button:hover { background:var(--panel2); }
+.mp-row-button[aria-disabled="true"] { opacity:1; color:var(--muted); }
+.mp-row-button[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-bg); }
+.mp-row-button:has(.mp-current:not([hidden])) { background:var(--accent-bg); }
+.mp-row-name, .mp-row-detail { grid-column:1; overflow-wrap:anywhere; }
+.mp-row-detail, .mp-empty { color:var(--muted); font-size:12px; }
+.mp-empty { margin:8px 5px; }
+.mp-current { grid-column:2; grid-row:1; border-radius:12px; background:#25446d; color:#c6dcff; padding:1px 6px; font-size:10px; }
+.mp-remove { width:32px; }
+.mp-footer { display:grid; gap:6px; flex:none; padding:8px 12px; border-top:1px solid var(--line); }
+.mp-choice { font-weight:600; overflow-wrap:anywhere; }
+.mp-settings { flex-wrap:wrap; justify-content:flex-start; }
+.model-picker select { min-width:0; max-width:100%; padding:4px; font:inherit; }
+.mp-actions { color:var(--muted); font-size:12px; }
+.mp-apply { color:var(--text); border-color:var(--accent); background:var(--accent-bg); padding-inline:14px; }
+.mp-sr-only { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); }
 .runlist { padding:8px 20px 10px; background:var(--panel2); border-bottom:1px solid var(--line); font-size:13px; max-height:40vh; overflow-y:auto; }
 .runlist[hidden] { display:none; }
 .runlist .rhead { display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; }
@@ -315,6 +355,8 @@ kbd { background:var(--panel2); border:1px solid var(--line); border-radius:4px;
   .statspanel { top:56px; right:10px; left:10px; width:auto; }
   .status { flex-wrap:nowrap; overflow-x:auto; padding-top:6px; padding-bottom:6px; scrollbar-width:none; }
   .status .pill { flex:none; white-space:nowrap; }
+  #model-search, .model-picker select { font-size:16px; }
+  .model-picker button { min-height:36px; }
   .tools { margin-left:0; } .msg { grid-template-columns:28px minmax(0,1fr); gap:8px; }
   .composer textarea { font-size:16px; }
   /* Send is an icon, and Stop (an icon too) only shows while the agent is busy. */

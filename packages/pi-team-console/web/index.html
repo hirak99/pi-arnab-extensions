@@ -58,7 +58,26 @@
   <div class="agentbar" id="agentbar">
     <div class="chead" id="chead"></div>
     <div class="statuswrap">
-      <div class="status" id="status"></div>
+      <div class="status" id="status" hidden>
+        <span class="status-pills" id="status-pills"></span>
+        <button class="pill model-chip" id="model-chip" type="button" aria-haspopup="dialog" aria-controls="model-picker" aria-expanded="false" hidden><span id="model-label"></span><span class="mp-chevron" aria-hidden="true"></span></button>
+        <span class="pill model-chip" id="model-readonly" tabindex="-1" hidden></span>
+        <span class="status-pills" id="status-context"></span>
+      </div>
+      <section class="model-picker" id="model-picker" role="dialog" aria-labelledby="model-picker-title" hidden>
+        <div class="mp-top">
+          <div class="mp-heading"><h2 id="model-picker-title">Choose model</h2><button class="mp-icon" id="model-close" type="button" aria-label="Close model picker">×</button></div>
+          <input id="model-search" type="search" aria-label="Search models or providers" placeholder="Search models or providers…" autocomplete="off">
+          <div class="mp-catalog"><p id="model-feedback" role="status"></p><button id="model-refresh" class="mp-action" type="button" title="Refresh model catalog">Refresh</button></div>
+        </div>
+        <p class="mp-sr-only" id="model-keys">Use the up and down arrow keys to move between models.</p>
+        <div class="mp-list" id="model-list" role="group" aria-label="Models and favorites" aria-describedby="model-keys"></div>
+        <div class="mp-footer">
+          <div class="mp-choice" id="model-choice"></div>
+          <div class="mp-settings"><label for="model-thinking">Thinking</label><select id="model-thinking"></select><button id="model-favorite" class="mp-action" type="button"></button></div>
+          <div class="mp-actions"><span>Applies to this session only</span><button id="model-apply" class="mp-action mp-apply" type="button">Apply</button></div>
+        </div>
+      </section>
       <div class="runlist" id="runlist" hidden></div>
     </div>
   </div>

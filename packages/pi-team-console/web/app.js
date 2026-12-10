@@ -9,11 +9,19 @@ import { initViewport } from "./viewport.js";
 import { initReading } from "./reading.js";
 import { initPush, syncPush, pushOffForSignOut, renderPushPrefs } from "./push.js";
 import { fmtCount, hasContext, limitTick } from "./context-format.js";
-import { modelLabel } from "./model-label.js";
+import { createModelPicker } from "./model-picker.js";
 import { initStats, renderStatsBar } from "./stats.js";
 import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, itemsOf } from "./running.js";
 
 const $ = (id) => document.getElementById(id);
+let modelSocketReady = false;
+const modelPicker = createModelPicker(send, (key, current) => {
+	const a = selectedAgent();
+	if (a?.key !== key) return;
+	a.model = current.ref;
+	a.thinking = current.thinking;
+	renderStatus();
+}, toast);
 
 // The hub puts this console's configured name in the served page title.
 const BASE_TITLE = document.title;
@@ -50,6 +58,7 @@ function runPill(a, kind, extra, text) {
 function renderStatus() {
 	const a = selectedAgent();
 	const pills = [];
+	const context = [];
 	if (a) {
 		if (a.state === "busy") pills.push(`<span class="pill busy">● Working${a.activity ? ` · ${esc(a.activity)}` : ""}</span>`);
 		else if (a.state === "waiting") pills.push(runPill(a, "subagents", "waiting", `◌ ${waitingText(a).replace(/^waiting/, "Waiting")}`));
@@ -58,11 +67,6 @@ function renderStatus() {
 		for (const kind of ["jobs", "watches", "subagents", "tasks"]) {
 			if (a[KINDS[kind].count] > 0) pills.push(runPill(a, kind, "", `${KINDS[kind].icon} ${countText(a, kind)}`));
 		}
-		if (a.model) {
-			const label = `${modelLabel(a.model) || a.model}${a.thinking ? ` · ${a.thinking}` : ""}`;
-			const title = `${a.model}${a.thinking ? ` · thinking: ${a.thinking}` : ""}`;
-			pills.push(`<span class="pill" title="${esc(title)}">${esc(label)}</span>`);
-		}
 		if (hasContext(a)) {
 			const open = store.runOpen === "context";
 			const attrs = `data-run="context" role="button" tabindex="0" aria-expanded="${open}" title="Click for the exact numbers"`;
@@ -70,11 +74,15 @@ function renderStatus() {
 				const p = Math.max(0, Math.min(100, Math.round(a.contextPercent)));
 				const at = limitTick(a);
 				const tick = at === null ? "" : `<u class="zone" style="left:${at}%"></u><b class="tick${p >= at ? " past" : ""}" style="left:${at}%" title="Compacts at ${esc(fmtCount(a.compactAt))} tokens${a.compactAtDefault ? " (default)" : ""}"></b>`;
-				pills.push(`<span class="pill run${open ? " open" : ""}" ${attrs}>context <span class="bar"><i class="${p >= 90 ? "crit" : p >= 75 ? "hot" : ""}" style="width:${p}%"></i>${tick}</span> ${p}%</span>`);
-			} else pills.push(`<span class="pill run${open ? " open" : ""}" ${attrs}>context —</span>`);
+				context.push(`<span class="pill run${open ? " open" : ""}" ${attrs}>context <span class="bar"><i class="${p >= 90 ? "crit" : p >= 75 ? "hot" : ""}" style="width:${p}%"></i>${tick}</span> ${p}%</span>`);
+			} else context.push(`<span class="pill run${open ? " open" : ""}" ${attrs}>context —</span>`);
 		}
 	}
-	$("status").innerHTML = pills.join("");
+	// Keep the model trigger and dialog mounted across the periodic status and agent updates.
+	$("status").hidden = !a;
+	$("status-pills").innerHTML = pills.join("");
+	$("status-context").innerHTML = context.join("");
+	modelPicker.sync(a, modelSocketReady);
 	renderRunlist();
 }
 
@@ -128,7 +136,15 @@ function handle(m) {
 			store.user = m.user;
 			for (const [id, name] of Object.entries(m.users ?? {})) store.users.set(id, name);
 			store.userCount = Object.keys(m.users ?? {}).length;
+			modelPicker.favorites(m.modelFavorites);
 			renderUser();
+			break;
+		case "modelFavorites":
+			modelPicker.favorites(m.favorites);
+			break;
+		case "modelCatalogResult":
+		case "modelApplyResult":
+			modelPicker.receive(m);
 			break;
 		case "stats":
 			store.stats = m.sources ?? [];
@@ -138,6 +154,8 @@ function handle(m) {
 			const before = agentLabel(selectedAgent());
 			store.agents = m.agents;
 			store.teams = m.teams ?? [];
+			modelSocketReady = true;
+			modelPicker.pruneCache(m.agents);
 			if (firstAgents) {
 				firstAgents = false;
 				if (store.selected && !store.agents.some((a) => a.key === store.selected)) store.selected = null;
@@ -229,6 +247,7 @@ function connect() {
 	ws = socket;
 	setSocket(socket);
 	socket.onopen = () => {
+		if (!active || socket !== ws) return;
 		attempt = 0;
 		$("banner").hidden = true;
 		store.openedKey = null;
@@ -236,6 +255,7 @@ function connect() {
 		ensureOpen();
 	};
 	socket.onmessage = (e) => {
+		if (!active || socket !== ws) return;
 		try {
 			handle(JSON.parse(e.data));
 		} catch (err) {
@@ -246,6 +266,8 @@ function connect() {
 		if (!active || socket !== ws) return;
 		store.openedKey = null;
 		store.loadingOlder = false;
+		modelSocketReady = false;
+		renderStatus();
 		$("banner").hidden = false;
 		// A failed upgrade is usually an expired session: check before retrying blindly.
 		const res = await fetch("/api/me").catch(() => null);
@@ -280,6 +302,8 @@ function showLogin() {
 	if (ws) ws.close();
 	ws = null;
 	setSocket(null);
+	modelSocketReady = false;
+	modelPicker.reset();
 	Object.assign(store, { agents: [], teams: [], messages: [], marks: [], loaded: false, quote: null, openedKey: null });
 	setMarks([]);
 	$("banner").hidden = true;
@@ -309,6 +333,8 @@ async function login(e) {
 
 async function logout() {
 	active = false;
+	modelSocketReady = false;
+	renderStatus();
 	await pushOffForSignOut();
 	await fetch("/api/logout", { method: "POST" }).catch(() => {});
 	showLogin();

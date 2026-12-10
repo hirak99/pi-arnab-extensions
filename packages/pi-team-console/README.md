@@ -459,6 +459,24 @@ quote button, unless you untick "clear flag") answers it for everyone, and
 others see "✓ Answered by Arnab". Each person's cleared items stay on their
 Cleared tab for 24 hours. Nobody is required to clear anything.
 
+## Choose a model and thinking level
+
+Click the model chip on a connected agent you can chat with. The picker refreshes
+that agent’s catalog, groups models by provider, and respects its Pi model scope.
+If a refresh fails, the picker warns that the list may be stale. Choose a model
+and, optionally, one of its supported thinking levels. **Apply** changes only the
+current session. You can browse while the agent is busy, but must wait until it
+is idle to apply. With no thinking override, a model switch uses Pi’s normal
+selection behavior; if the model is unchanged, its current thinking level stays
+in effect.
+
+**Favorites** are personal presets, saved on the hub and shared across your
+browsers. Save up to 24 model-and-thinking combinations, including the same model
+at different levels. A favorite fills in the selection without applying it. If
+its model or thinking level is unavailable for the agent, it can’t be applied.
+View-only and offline agents don’t offer model switching. After upgrading the
+hub, reload each agent’s bridge once to enable the picker for that agent.
+
 ## Slash commands in the web chat
 
 Handled by the bridge and never sent to the model: `/model [list [filter]|<name>]`,
