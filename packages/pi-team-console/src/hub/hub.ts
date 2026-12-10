@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { chmod, readFile, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
@@ -13,6 +14,7 @@ import { atLeast, isEmptyAccess, levelFor, type AgentRef, type Level } from "../
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
 import type { ConsoleConfig, ConsolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
+import { isThinkingLevel, MAX_MODEL_FAVORITES, MAX_MODEL_OPTIONS, parseModelPreset, type ModelOption } from "../model-picker.ts";
 import { MARK_DETAILS_MAX, MARK_TITLE_MAX, PROTOCOL_VERSION, STATUS_ITEMS_MAX, TASK_ITEMS_MAX, NOTE_BODY_MAX, TOOL_DETAIL_MAX, excerpt } from "../protocol.ts";
 import type {
 	AgentState,
@@ -26,6 +28,8 @@ import type {
 	HubToBridge,
 	HubToBrowser,
 	MessageAuthor,
+	ModelReply,
+	ModelRequest,
 	ToolInfo,
 	UserInfo,
 } from "../protocol.ts";
@@ -47,6 +51,8 @@ const HEARTBEAT_MS = 20_000;
 const HISTORY_PAGE = 200;
 const PRUNE_INTERVAL_MS = 10 * 60 * 1000;
 const OLDER_PAGE = 100;
+const MODEL_REQUEST_TIMEOUT_MS = 12_000;
+const MAX_PENDING_MODEL_REQUESTS_PER_BROWSER = 4;
 
 const SECURITY_HEADERS: Record<string, string> = {
 	"Content-Security-Policy":
@@ -112,8 +118,18 @@ interface LiveAgent {
 interface BrowserConn {
 	ws: WebSocket;
 	user: UserInfo;
+	sessionToken: string;
 	openKey?: string;
 	alive: boolean;
+}
+
+interface PendingModelRequest {
+	browser: BrowserConn;
+	bridge: WebSocket;
+	agentKey: string;
+	requestId: string;
+	type: ModelReply["type"];
+	timer: NodeJS.Timeout;
 }
 
 function defaultVendor(): { files: Record<string, string>; fontsDir: string } {
@@ -211,6 +227,7 @@ export class Hub {
 	private registrySignature = "";
 	private live = new Map<string, LiveAgent>();
 	private browsers = new Set<BrowserConn>();
+	private pendingModels = new Map<string, PendingModelRequest>();
 	private httpServer: Server | undefined;
 	private agentServer: Server | undefined;
 	private browserWss: WebSocketServer | undefined;
@@ -304,14 +321,15 @@ export class Hub {
 			});
 		});
 		this.httpServer.on("upgrade", (req, socket, head) => {
+			const token = parseCookies(req.headers.cookie)[COOKIE_NAME];
 			const user = this.authenticate(req);
 			const url = new URL(req.url ?? "/", "http://hub");
-			if (url.pathname !== "/ws" || !user || !this.originOk(req, true)) {
+			if (url.pathname !== "/ws" || !token || !user || !this.originOk(req, true)) {
 				socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
 				socket.destroy();
 				return;
 			}
-			this.browserWss?.handleUpgrade(req, socket, head, (ws) => this.onBrowserConnection(ws, user));
+			this.browserWss?.handleUpgrade(req, socket, head, (ws) => this.onBrowserConnection(ws, user, token));
 		});
 		await new Promise<void>((resolveListen, rejectListen) => {
 			this.httpServer?.once("error", rejectListen);
@@ -530,7 +548,10 @@ export class Hub {
 		if (path === "/api/login" && req.method === "POST") return this.login(req, res);
 		if (path === "/api/logout" && req.method === "POST") {
 			if (!this.originOk(req, false)) return this.json(res, 403, { error: "Bad origin" });
-			await this.sessions.destroy(parseCookies(req.headers.cookie)[COOKIE_NAME]);
+			const token = parseCookies(req.headers.cookie)[COOKIE_NAME];
+			const destroyed = this.sessions.destroy(token);
+			for (const browser of this.browsers) if (browser.sessionToken === token) browser.ws.close(4003, "signed out");
+			await destroyed;
 			return this.json(res, 200, { ok: true }, { "Set-Cookie": this.sessionCookie("", 0) });
 		}
 		if (path === "/api/me" && req.method === "GET") {
@@ -751,6 +772,7 @@ export class Hub {
 			...(status?.activity ? { activity: status.activity } : {}),
 			...(status?.model ? { model: status.model } : {}),
 			...(status?.thinking ? { thinking: status.thinking } : {}),
+			...(status?.modelPicker === true ? { modelPicker: true } : {}),
 			...(typeof status?.contextPercent === "number" ? { contextPercent: status.contextPercent } : {}),
 			// Token counts are shown to people, so only sane whole numbers pass.
 			...(Number.isSafeInteger(status?.contextTokens) && (status?.contextTokens as number) >= 0 ? { contextTokens: status?.contextTokens as number } : {}),
@@ -865,6 +887,7 @@ export class Hub {
 
 	private pingAll(): void {
 		for (const browser of this.browsers) {
+			if (!this.browserAuthenticated(browser)) continue;
 			if (!browser.alive) browser.ws.terminate();
 			else {
 				browser.alive = false;
@@ -893,6 +916,11 @@ export class Hub {
 			} catch {
 				return;
 			}
+			// Don't let history writes or a later close discard a reply already received.
+			if (key && (message?.type === "modelCatalogResult" || message?.type === "modelApplyResult")) {
+				this.onModelBridgeReply(ws, key, message);
+				return;
+			}
 			const tail = (this.bridgeTails.get(ws) ?? Promise.resolve()).then(async () => {
 				try {
 					key = (await this.onBridgeMessage(ws, key, message)) ?? key;
@@ -907,6 +935,7 @@ export class Hub {
 			if (agent && agent.ws === ws) agent.alive = true;
 		});
 		ws.on("close", () => {
+			this.closeModelRequests(ws);
 			this.bridgeTails.delete(ws);
 			if (!key) return;
 			const agent = this.live.get(key);
@@ -1147,13 +1176,87 @@ export class Hub {
 		return { id: author.id.slice(0, 64), name: author.name.slice(0, 64), origin };
 	}
 
+	// ── model picker request routing ───────────────────────────────────────────
+
+	private forwardModelRequest(browser: BrowserConn, message: ModelRequest & { agentKey: string }): void {
+		const { requestId, agentKey } = message;
+		if (typeof requestId !== "string" || !/^[\w-]{1,80}$/.test(requestId) || !isValidAgentKey(agentKey)) return;
+		const type = message.type === "modelCatalog" ? "modelCatalogResult" : "modelApplyResult";
+		const fail = (error: string): void => this.send(browser.ws, { type, agentKey, requestId, ok: false, error });
+		const user = browser.user.id;
+		if (!Object.hasOwn(this.options.config.users, user) || !this.canSee(user, agentKey) || !this.registry.has(agentKey)) return fail("Unknown agent");
+		if (!this.canChat(user, agentKey)) return fail("This agent is read-only for you.");
+		const agent = this.live.get(agentKey);
+		if (!agent || agent.ws.readyState !== WebSocket.OPEN) return fail("This agent is not connected.");
+		if (agent.status.modelPicker !== true) return fail("Reload this agent to use the model picker.");
+		if (message.type === "modelApply" && agent.status.busy) return fail("The agent is busy. Wait until it is idle to apply.");
+		const preset = message.type === "modelApply" ? parseModelPreset(message.preset) : undefined;
+		if (message.type === "modelApply" && !preset) return fail("Invalid model preset.");
+		const pending = [...this.pendingModels.values()].filter((entry) => entry.browser === browser);
+		if (pending.some((entry) => entry.requestId === requestId)) return;
+		if (pending.length >= MAX_PENDING_MODEL_REQUESTS_PER_BROWSER) return fail("Wait for the previous model requests to finish.");
+
+		// The browser's request id is only meaningful to that tab. Give the bridge a distinct id.
+		const id = randomUUID();
+		const timer = setTimeout(() => {
+			this.pendingModels.delete(id);
+			fail("No response from the agent. Check its current settings before retrying.");
+		}, MODEL_REQUEST_TIMEOUT_MS);
+		timer.unref();
+		this.pendingModels.set(id, { browser, bridge: agent.ws, agentKey, requestId, type, timer });
+		this.send(agent.ws, preset ? { type: "modelApply", requestId: id, preset } : { type: "modelCatalog", requestId: id });
+	}
+
+	private closeModelRequests(ws: WebSocket): void {
+		for (const [id, pending] of this.pendingModels) {
+			if (pending.bridge !== ws && pending.browser.ws !== ws) continue;
+			clearTimeout(pending.timer);
+			this.pendingModels.delete(id);
+			if (pending.bridge === ws) this.send(pending.browser.ws, { type: pending.type, agentKey: pending.agentKey, requestId: pending.requestId, ok: false, error: "The agent disconnected." });
+		}
+	}
+
+	private onModelBridgeReply(ws: WebSocket, key: string, reply: ModelReply): void {
+		const pending = this.pendingModels.get(reply.requestId);
+		if (!pending || pending.bridge !== ws || pending.agentKey !== key || pending.type !== reply.type) return;
+		clearTimeout(pending.timer);
+		this.pendingModels.delete(reply.requestId);
+		const { browser, requestId, agentKey } = pending;
+		if (!this.browserAuthenticated(browser)) return;
+		const user = browser.user.id;
+		const base = { agentKey, requestId };
+		const fail = (error: string): void => this.send(browser.ws, { ...base, type: reply.type, ok: false, error });
+		if (!Object.hasOwn(this.options.config.users, user) || !this.canChat(user, key) || !this.registry.has(key)) return fail("Access to this agent changed.");
+		if (reply.ok !== true) return fail(typeof reply.error === "string" ? scrubSecrets(reply.error.slice(0, 200)) : "Model request failed.");
+		const current = parseModelPreset(reply.current);
+		if (reply.type === "modelApplyResult") {
+			if (!current) return fail("Pi did not report the resulting model.");
+			return this.send(browser.ws, { ...base, type: reply.type, ok: true, current });
+		}
+		if (!Array.isArray(reply.models)) return fail("The agent did not return a model list.");
+		const models: ModelOption[] = [];
+		for (const entry of reply.models.slice(0, MAX_MODEL_OPTIONS)) {
+			if (!isRecord(entry) || typeof entry.provider !== "string" || typeof entry.id !== "string" || entry.ref !== `${entry.provider}/${entry.id}` || !parseModelPreset({ ref: entry.ref })) continue;
+			const thinkingLevels = Array.isArray(entry.thinkingLevels) ? [...new Set(entry.thinkingLevels.slice(0, 20).filter(isThinkingLevel))] : [];
+			models.push({ ref: entry.ref, provider: entry.provider, id: entry.id, thinkingLevels, ...(typeof entry.name === "string" ? { name: entry.name.slice(0, 120) } : {}) });
+		}
+		this.send(browser.ws, { ...base, type: reply.type, ok: true, models, stale: reply.stale === true, ...(current ? { current } : {}) });
+	}
+
 	// ── browser connections ────────────────────────────────────────────────────
 
-	private onBrowserConnection(ws: WebSocket, user: UserInfo): void {
-		const browser: BrowserConn = { ws, user, alive: true };
+	private browserAuthenticated(browser: BrowserConn): boolean {
+		if (browser.ws.readyState !== WebSocket.OPEN) return false;
+		if (this.sessions.get(browser.sessionToken) === browser.user.id && Object.hasOwn(this.options.config.users, browser.user.id)) return true;
+		browser.ws.close(4003, "signed out");
+		return false;
+	}
+
+	private onBrowserConnection(ws: WebSocket, user: UserInfo, sessionToken: string): void {
+		const browser: BrowserConn = { ws, user, sessionToken, alive: true };
 		this.browsers.add(browser);
 		const users = Object.fromEntries(Object.entries(this.options.config.users).map(([id, entry]) => [id, entry.displayName]));
-		this.send(ws, { type: "hello", user, protocol: PROTOCOL_VERSION, users });
+		this.send(ws, { type: "hello", user, protocol: PROTOCOL_VERSION, users, modelFavorites: this.store.modelFavorites(user.id) });
 		void this.agentsMessage(user.id).then((message) => this.send(ws, message));
 		if (this.stats.configured) {
 			this.send(ws, { type: "stats", sources: this.stats.snapshot() });
@@ -1175,6 +1278,7 @@ export class Hub {
 			});
 		});
 		ws.on("close", () => {
+			this.closeModelRequests(ws);
 			this.browsers.delete(browser);
 			this.stats.setViewers(this.browsers.size);
 		});
@@ -1187,13 +1291,26 @@ export class Hub {
 	}
 
 	private async onBrowserMessage(browser: BrowserConn, raw: unknown): Promise<void> {
-		if (!isRecord(raw) || typeof raw.type !== "string") return;
+		if (!this.browserAuthenticated(browser) || !isRecord(raw) || typeof raw.type !== "string") return;
 		const message = raw as unknown as BrowserToHub;
 		const user = browser.user;
 		const fail = (text: string): void => this.send(browser.ws, { type: "error", message: text });
 		const keyOf = (value: unknown): string | undefined => (isValidAgentKey(value) ? value : undefined);
 
 		switch (message.type) {
+			case "modelCatalog":
+			case "modelApply":
+				this.forwardModelRequest(browser, message);
+				return;
+			case "modelFavorite": {
+				if (!Object.hasOwn(this.options.config.users, user.id)) return;
+				const preset = parseModelPreset(message.preset);
+				if (!preset || typeof message.on !== "boolean") return fail("Invalid model favorite.");
+				if (!this.store.setModelFavorite(user.id, preset, message.on)) return fail(`You can save up to ${MAX_MODEL_FAVORITES} model favorites.`);
+				const favorites = this.store.modelFavorites(user.id);
+				for (const tab of this.browsers) if (tab.user.id === user.id && this.browserAuthenticated(tab)) this.send(tab.ws, { type: "modelFavorites", favorites });
+				return;
+			}
 			case "refreshStats": {
 				// Rate limited inside; the answer is the current numbers either way, and fresh ones follow when they arrive.
 				if (this.stats.configured) {

@@ -186,6 +186,7 @@ function fakeCtx(cwd: string, abort: () => void = () => undefined) {
 			refresh: async () => ({ aborted: false, errors: new Map<string, Error>() }),
 		},
 		sessionManager: { getSessionId: () => KEY },
+		isIdle: () => true,
 		getContextUsage: (): { tokens: number | null; contextWindow: number; percent: number | null } => ({ tokens: 100, contextWindow: 1000, percent: 10 }),
 		abort,
 		reload: async () => undefined,
@@ -431,6 +432,65 @@ test("a model switch does not interrupt a turn started during the refresh", { ti
 		browser.send({ type: "send", agentKey: KEY, text: "/model test/new-model" });
 		await browser.waitFor((m) => m.type === "message" && m.message.role === "note" && m.message.text.startsWith("⏳ The agent is busy"));
 		assert.deepEqual(fake.modelCalls, []);
+	});
+});
+
+test("the model picker uses session scope and supported thinking levels, then confirms what Pi applied", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		const sonnet = { provider: "anthropic", id: "sonnet", name: "Sonnet", reasoning: true, thinkingLevelMap: { max: "max", low: null } };
+		const other = { provider: "test", id: "other", name: "Other", reasoning: false };
+		const outside = { provider: "test", id: "not-scoped", name: "Not scoped", reasoning: true };
+		Object.assign(ctx, { scopedModels: [{ model: sonnet }, { model: other }] });
+		ctx.modelRegistry.getAvailable = () => [sonnet, other, outside];
+		ctx.modelRegistry.refresh = async () => ({ aborted: false, errors: new Map([["demo", new Error("provider diagnostics")]]) });
+		const choose = fake.pi.setModel;
+		fake.pi.setModel = async (model: typeof other) => {
+			ctx.model = model;
+			fake.pi.setThinkingLevel("off");
+			return choose(model);
+		};
+
+		browser.send({ type: "modelCatalog", agentKey: KEY, requestId: "catalog" });
+		const list = await browser.waitFor((m) => m.type === "modelCatalogResult" && m.requestId === "catalog");
+		assert.equal(list.type, "modelCatalogResult");
+		assert.ok(list.ok);
+		assert.equal(list.stale, true);
+		assert.deepEqual(list.current, { ref: "anthropic/sonnet", thinking: "medium" });
+		assert.deepEqual(list.models.map((m) => [m.ref, m.thinkingLevels]), [
+			["anthropic/sonnet", ["off", "minimal", "medium", "high", "max"]], ["test/other", ["off"]],
+		]);
+
+		const apply = (requestId: string, preset: { ref: string; thinking?: string }) => {
+			browser.send({ type: "modelApply", agentKey: KEY, requestId, preset });
+			return browser.waitFor((m) => m.type === "modelApplyResult" && m.requestId === requestId);
+		};
+		const rejected = (reply: HubToBrowser, error: RegExp) => {
+			assert.equal(reply.type, "modelApplyResult");
+			assert.equal(reply.ok, false);
+			assert.match(reply.error, error);
+		};
+		rejected(await apply("unscoped", { ref: "test/not-scoped" }), /not available/);
+		rejected(await apply("unsupported", { ref: "test/other", thinking: "high" }), /does not support/);
+		assert.deepEqual(fake.modelCalls, []);
+
+		assert.deepEqual(await apply("level-only", { ref: "anthropic/sonnet", thinking: "max" }), {
+			type: "modelApplyResult", requestId: "level-only", agentKey: KEY, ok: true, current: { ref: "anthropic/sonnet", thinking: "max" },
+		});
+		assert.deepEqual(fake.modelCalls, [], "changing only thinking never calls setModel");
+		assert.deepEqual(await apply("switch", { ref: "test/other" }), {
+			type: "modelApplyResult", requestId: "switch", agentKey: KEY, ok: true, current: { ref: "test/other", thinking: "off" },
+		});
+		assert.deepEqual(await apply("both", { ref: "anthropic/sonnet", thinking: "high" }), {
+			type: "modelApplyResult", requestId: "both", agentKey: KEY, ok: true, current: { ref: "anthropic/sonnet", thinking: "high" },
+		});
+		ctx.isIdle = () => false; // Pi has started working, before the bridge status reaches the hub.
+		rejected(await apply("local-busy", { ref: "test/other" }), /busy/);
+		ctx.isIdle = () => true;
+		await fake.fire("agent_start", {}, ctx);
+		await browser.waitFor((m) => agentsMsg(m) && agentOf(m)?.state === "busy");
+		rejected(await apply("busy", { ref: "test/other" }), /busy/);
+		assert.deepEqual(fake.modelCalls, ["test/other", "anthropic/sonnet"]);
+		assert.equal(fake.sent.length, 0, "structured requests are not prompts");
 	});
 });
 

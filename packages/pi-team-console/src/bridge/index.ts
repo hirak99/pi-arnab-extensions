@@ -13,10 +13,12 @@ import type { ControlCommand, ControlEnv } from "pi-discord-remote/extensions/co
 import { consoleDir, consolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
 import { STATUS_ITEMS_MAX } from "../protocol.ts";
+import { MAX_MODEL_OPTIONS, parseModelPreset } from "../model-picker.ts";
 import { TaskReader, taskFileCandidates } from "./tasks.ts";
-import type { AgentStatus, PromptFromWeb, StatusItem, TaskItem } from "../protocol.ts";
+import type { AgentStatus, ModelReply, ModelRequest, PromptFromWeb, StatusItem, TaskItem } from "../protocol.ts";
 import { BridgeClient } from "./client.ts";
 import { createModelCatalogRefresher } from "./model-catalog.ts";
+import { currentPreset, modelOption, modelRef, pickerModels, thinkingLevels } from "./model-options.ts";
 import { renderCallText, renderResultText } from "./render.ts";
 import type { Style, WebTool } from "./render.ts";
 import { classifyForeignUserText, customNoteText, formatLimit, formatWebPrompt, noteBody, toolDetail, toolLabel } from "./format.ts";
@@ -112,6 +114,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	let taskItems: TaskItem[] = [];
 	const taskReader = new TaskReader();
 	const refreshModelCatalog = createModelCatalogRefresher();
+	let applyingModel = false;
 	let reloadPending = false;
 	let epoch = 0;
 	/** Texts we injected from the web, so message_end does not echo them back as terminal input. */
@@ -152,6 +155,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		}
 		// Compaction spends tokens and can run while no turn is active, so it reads as working.
 		return {
+			modelPicker: true,
 			busy: working(),
 			activity: compacting ? "compacting context…" : activity,
 			...(model ? { model } : {}),
@@ -449,6 +453,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 			cwd: ctx.cwd ?? process.cwd(),
 			status: currentStatus,
 			onPrompt: (prompt) => handlePrompt(prompt),
+			onModelRequest: (request) => void handleModelRequest(request),
 			onConnectionChange: (connected) => {
 				if (ctx.hasUI) ctx.ui.setStatus("pi-team-console", connected ? "🌐 web" : "🌐 web (waiting for hub)");
 				if (connected) onConnected();
@@ -500,6 +505,59 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		else pi.sendUserMessage(text);
 	}
 
+	async function handleModelRequest(request: ModelRequest): Promise<void> {
+		const connection = client;
+		const ctx = ctxRef;
+		if (!connection || !ctx) return;
+		const { requestId } = request;
+		const resultType = request.type === "modelCatalog" ? "modelCatalogResult" : "modelApplyResult";
+		const send = (reply: ModelReply): void => {
+			if (client === connection) connection.send(reply);
+		};
+		const fail = (error: string): void => send({ type: resultType, requestId, ok: false, error });
+		if (request.type === "modelCatalog") {
+			try {
+				const stale = !(await refreshModelCatalog(ctx.modelRegistry));
+				if (client !== connection) return;
+				const models = pickerModels(ctx).slice(0, MAX_MODEL_OPTIONS).flatMap((model) => modelOption(model) ?? []);
+				const current = currentPreset(ctxRef?.model, pi.getThinkingLevel());
+				send({ type: "modelCatalogResult", requestId, ok: true, models, stale, ...(current ? { current } : {}) });
+			} catch {
+				fail("Could not read this agent’s model catalog.");
+			}
+			return;
+		}
+		const isBusy = (): boolean => working() || !ctx.isIdle();
+		if (isBusy()) return fail("The agent is busy. Wait until it is idle to apply.");
+		if (applyingModel) return fail("A model change is already in progress.");
+		const preset = parseModelPreset(request.preset);
+		if (!preset) return fail("Invalid model preset.");
+		applyingModel = true;
+		try {
+			const model = pickerModels(ctx).find((entry) => modelRef(entry) === preset.ref);
+			if (!model) return fail("This model is not available for this agent.");
+			if (preset.thinking !== undefined && !thinkingLevels(model).includes(preset.thinking)) return fail("This model does not support the chosen thinking level.");
+			const old = currentPreset(ctx.model, pi.getThinkingLevel());
+			const switching = old?.ref !== preset.ref;
+			if (switching && !(await pi.setModel(model))) return fail("Pi could not switch to this model. Check the provider sign-in.");
+			if (client !== connection) return;
+			const activeModel = ctxRef?.model;
+			if (!activeModel || modelRef(activeModel) !== preset.ref) return fail("The active model changed during this request. Check its current settings.");
+			if (preset.thinking !== undefined && pi.getThinkingLevel() !== preset.thinking) {
+				if (isBusy()) return fail("The model switched, but the agent started working before the thinking level could be changed.");
+				pi.setThinkingLevel(preset.thinking);
+			}
+			const current = currentPreset(ctxRef?.model, pi.getThinkingLevel());
+			if (!current) return fail("Pi did not report the resulting model.");
+			send({ type: "modelApplyResult", requestId, ok: true, current });
+		} catch {
+			fail("Could not apply the selection. The status chip shows the resulting settings.");
+		} finally {
+			applyingModel = false;
+			if (client === connection) pushStatus();
+		}
+	}
+
 	async function runControl(text: string): Promise<void> {
 		const commandClient = client;
 		let reply: string;
@@ -547,12 +605,20 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 			refreshModels: () => refreshModelCatalog(ctx.modelRegistry),
 			setModel: async (m) => {
 				if (client !== commandClient) throw new Error("the session changed; retry the model command");
+				if (working() || !ctx.isIdle()) throw new Error("the agent is busy; retry when idle");
+				if (applyingModel) throw new Error("a model change is already in progress");
 				const found = ctx.modelRegistry.find(m.provider, m.id);
 				if (!found) throw new Error(`model ${m.ref} is no longer available`);
-				return pi.setModel(found);
+				applyingModel = true;
+				try {
+					return await pi.setModel(found);
+				} finally {
+					applyingModel = false;
+				}
 			},
 			currentThinking: () => pi.getThinkingLevel(),
 			setThinking: (level) => {
+				if (applyingModel) throw new Error("a model change is already in progress");
 				pi.setThinkingLevel(level as AnyCtx);
 				return pi.getThinkingLevel();
 			},
@@ -809,6 +875,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	});
 
 	pi.on("model_select", async () => pushStatus());
+	pi.on("thinking_level_select", async () => pushStatus());
 
 	pi.on("message_end", async (event: AnyCtx) => {
 		if (!client) return;

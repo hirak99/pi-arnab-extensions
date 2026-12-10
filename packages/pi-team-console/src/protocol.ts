@@ -9,6 +9,8 @@
  * changes here additive.
  */
 
+import type { ModelOption, ModelPreset } from "./model-picker.ts";
+
 export const PROTOCOL_VERSION = 1;
 
 /** Longest `[Re: …]` title (ellipsis included) the agent sees when you reply to a message. */
@@ -219,6 +221,8 @@ export const STAT_LIMITS = { sources: 12, pinned: 3, meters: 4, sourceLabel: 16,
 
 /** Live status reported by the bridge (all optional; merged by the hub). */
 export interface AgentStatus {
+	/** The bridge supports the structured model picker. */
+	modelPicker?: boolean;
 	busy?: boolean;
 	/** Short description of current work, e.g. the running tool. */
 	activity?: string | null;
@@ -262,6 +266,7 @@ export interface AgentSummary {
 	activity?: string;
 	model?: string;
 	thinking?: string;
+	modelPicker?: boolean;
 	contextPercent?: number;
 	contextTokens?: number;
 	contextWindow?: number;
@@ -298,7 +303,17 @@ export interface AgentSummary {
 
 // ─── Bridge <-> hub ──────────────────────────────────────────────────────────
 
+export type ModelRequest =
+	| { type: "modelCatalog"; requestId: string }
+	| { type: "modelApply"; requestId: string; preset: ModelPreset };
+
+export type ModelReply =
+	| { type: "modelCatalogResult"; requestId: string; ok: true; models: ModelOption[]; current?: ModelPreset; stale: boolean }
+	| { type: "modelApplyResult"; requestId: string; ok: true; current: ModelPreset }
+	| { type: "modelCatalogResult" | "modelApplyResult"; requestId: string; ok: false; error: string };
+
 export type BridgeToHub =
+	| ModelReply
 	| {
 			type: "hello";
 			protocol: number;
@@ -333,6 +348,7 @@ export interface PromptFromWeb {
 }
 
 export type HubToBridge =
+	| ModelRequest
 	| PromptFromWeb
 	| { type: "welcome"; protocol: number }
 	| { type: "error"; message: string }
@@ -352,7 +368,9 @@ export interface UserInfo {
 }
 
 export type HubToBrowser =
-	| { type: "hello"; user: UserInfo; protocol: number; /** Display names of every user, keyed by id, to label marks set by others. */ users?: Record<string, string> }
+	| (ModelReply & { agentKey: string })
+	| { type: "modelFavorites"; favorites: ModelPreset[] }
+	| { type: "hello"; user: UserInfo; protocol: number; /** Display names of every user, keyed by id, to label marks set by others. */ users?: Record<string, string>; modelFavorites?: ModelPreset[] }
 	| { type: "agents"; agents: AgentSummary[]; teams: string[] }
 	| { type: "stats"; sources: StatSource[] }
 	| { type: "toolUpdate"; agentKey: string; messageId: string; tool: ToolInfo }
@@ -377,6 +395,8 @@ export type HubToBrowser =
 	| { type: "error"; message: string };
 
 export type BrowserToHub =
+	| (ModelRequest & { agentKey: string })
+	| { type: "modelFavorite"; preset: ModelPreset; on: boolean }
 	| { type: "refreshStats" }
 	| { type: "open"; agentKey: string }
 	| { type: "older"; agentKey: string; beforeSeq: number }

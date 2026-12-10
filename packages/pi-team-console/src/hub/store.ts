@@ -3,6 +3,7 @@ import { appendFile, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFil
 import { basename, join } from "node:path";
 
 import { REPLY_TITLE_MAX, excerpt } from "../protocol.ts";
+import { MAX_MODEL_FAVORITES, parseModelPreset, type ModelPreset } from "../model-picker.ts";
 import type { ChatMessage, ImageRef, Mark, MarkKind, ToolInfo } from "../protocol.ts";
 import type { ConsolePaths } from "../config.ts";
 
@@ -49,6 +50,7 @@ interface UserPrefs {
 	/** Agents this user muted (unread is silenced); absent in older state files. */
 	muted?: string[];
 	lastRead: Record<string, number>;
+	modelFavorites?: ModelPreset[];
 }
 
 interface PersistedState {
@@ -560,7 +562,26 @@ export class HubStore {
 	// ── per-user prefs, aliases, remembered agents ────────────────────────────
 
 	private prefs(user: string): UserPrefs {
-		return (this.state.users[user] ??= { pins: [], lastRead: {} });
+		if (!Object.hasOwn(this.state.users, user)) {
+			Object.defineProperty(this.state.users, user, { value: { pins: [], lastRead: {} }, enumerable: true, configurable: true, writable: true });
+		}
+		return this.state.users[user]!;
+	}
+
+	modelFavorites(user: string): ModelPreset[] {
+		if (!Object.hasOwn(this.state.users, user)) return [];
+		const favorites = this.state.users[user]?.modelFavorites;
+		return Array.isArray(favorites) ? favorites.slice(0, MAX_MODEL_FAVORITES).flatMap((entry) => parseModelPreset(entry) ?? []) : [];
+	}
+
+	setModelFavorite(user: string, preset: ModelPreset, on: boolean): boolean {
+		const favorites = this.modelFavorites(user);
+		const matches = (entry: ModelPreset): boolean => entry.ref === preset.ref && entry.thinking === preset.thinking;
+		if (favorites.some(matches) === on) return true;
+		if (on && favorites.length >= MAX_MODEL_FAVORITES) return false;
+		this.prefs(user).modelFavorites = on ? [...favorites, preset] : favorites.filter((entry) => !matches(entry));
+		this.touch();
+		return true;
 	}
 
 	isPinned(user: string, key: string): boolean {

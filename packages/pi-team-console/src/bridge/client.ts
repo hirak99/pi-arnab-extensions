@@ -1,7 +1,7 @@
 import { WebSocket } from "ws";
 
 import { PROTOCOL_VERSION } from "../protocol.ts";
-import type { AgentStatus, BridgeToHub, HubToBridge, PromptFromWeb } from "../protocol.ts";
+import type { AgentStatus, BridgeToHub, HubToBridge, ModelRequest, PromptFromWeb } from "../protocol.ts";
 
 type Reply = Extract<HubToBridge, { type: "flagResult" | "usersResult" }>;
 type RequestFrame = Extract<BridgeToHub, { type: "flag" | "listUsers" }>;
@@ -17,6 +17,7 @@ export interface BridgeClientOptions {
 	/** Current full status; sent on every (re)connect so the hub never holds stale state. */
 	status: () => AgentStatus;
 	onPrompt: (prompt: PromptFromWeb) => void;
+	onModelRequest?: (request: ModelRequest) => void;
 	onConnectionChange?: (connected: boolean) => void;
 	onHubError?: (message: string) => void;
 	reconnectBaseMs?: number;
@@ -72,7 +73,7 @@ export class BridgeClient {
 			this.ws.send(JSON.stringify(message));
 			return;
 		}
-		if (message.type === "status" || message.type === "hello") return;
+		if (message.type === "status" || message.type === "hello" || message.type === "modelCatalogResult" || message.type === "modelApplyResult") return;
 		this.outbox.push(message);
 		if (this.outbox.length > MAX_OUTBOX) this.outbox.shift();
 	}
@@ -146,6 +147,8 @@ export class BridgeClient {
 				for (const item of queued) ws.send(JSON.stringify(item));
 			} else if (message.type === "prompt") {
 				this.options.onPrompt(message);
+			} else if (message.type === "modelCatalog" || message.type === "modelApply") {
+				this.options.onModelRequest?.(message);
 			} else if (message.type === "flagResult" || message.type === "usersResult") {
 				const entry = this.pending.get(message.requestId);
 				if (entry) {
