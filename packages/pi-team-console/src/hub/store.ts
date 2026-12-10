@@ -39,10 +39,10 @@ export function isValidAgentKey(key: unknown): key is string {
 
 export interface KnownAgent {
 	name: string;
-	cwd?: string;
-	registryId?: string;
-	teams?: string[];
-	/** Only explicitly advertised, never-registered TUI/RPC sessions have this. */
+	cwd?: string | undefined;
+	registryId?: string | undefined;
+	teams?: string[] | undefined;
+	/** An eligible TUI/RPC session currently classified as unregistered. */
 	ephemeral?: true | undefined;
 	disconnectedAt?: number | undefined;
 	lastSeen: string;

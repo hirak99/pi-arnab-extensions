@@ -280,19 +280,20 @@ test("a registration arriving after expiry deletion starts is restored without r
 	}
 });
 
-test("a registration already archived before the hub saw it is not admitted as ephemeral", async () => {
+test("an archive the hub never saw as a registered session does not admit an ephemeral row", async () => {
 	const access = parseAccess({ default: { ephemeral: "chat" } }, USERS);
 	const registry = { agents: [{ sessionId: KEY, registryId: "archived", name: "Archive fixture", teams: [], cwd: "/work/fixture", status: "deleted" as const }] };
 	const fx = await fixture(undefined, registry, { access });
 	try {
+		const b = await openBrowser(fx, (await login(fx)).cookie!);
+		assert.equal(agentOf(await b.waitFor(agentsMsg), KEY), undefined);
+		assert.equal(fx.hub.store.knownAgents()[KEY], undefined);
 		const bridge = await openBridge(fx, KEY, undefined, { ephemeral: true });
 		bridge.send({ type: "listUsers", requestId: "archive" });
 		const users = await bridge.waitFor((m) => m.type === "usersResult");
 		assert.ok(users.type === "usersResult");
 		assert.deepEqual(users.users, []);
 		assert.equal(fx.hub.store.knownAgents()[KEY], undefined);
-		const b = await openBrowser(fx, (await login(fx)).cookie!);
-		assert.equal(agentOf(await b.waitFor(agentsMsg), KEY), undefined);
 	} finally {
 		await fx.cleanup();
 	}

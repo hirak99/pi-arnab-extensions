@@ -242,7 +242,7 @@ export class Hub {
 	private pruneTimer: NodeJS.Timeout | undefined;
 	private ephemeralTimer: NodeJS.Timeout | undefined;
 	private registryHealthy = false;
-	private archivedKeys = new Set<string>();
+	private archivedRegistrations = new Map<string, Set<string>>();
 	private ephemeralPrune: Promise<string[]> | undefined;
 	private purging = new Map<string, Promise<void>>();
 	private registryRefresh: Promise<void> | undefined;
@@ -447,7 +447,7 @@ export class Hub {
 		const expired = (key: string): boolean => {
 			const known = this.store.knownAgents()[key];
 			return !this.stopped && (!this.options.registry || this.registryHealthy) && known?.ephemeral === true &&
-				!this.registry.has(key) && !this.archivedKeys.has(key) && !this.live.has(key) && !this.store.hasPin(key) &&
+				!this.registry.has(key) && !this.live.has(key) && !this.store.hasPin(key) &&
 				![...this.pendingHellos.values()].includes(key) &&
 				known.disconnectedAt !== undefined && now - known.disconnectedAt >= this.ephemeralRetentionMs();
 		};
@@ -556,16 +556,18 @@ export class Hub {
 		if (signature === this.registrySignature && !recovered) return;
 		this.registrySignature = signature;
 		this.registry = new Map(agents.filter((agent) => agent.status !== "deleted").map((agent) => [agent.sessionId, agent]));
-		this.archivedKeys = new Set(agents.filter((agent) => agent.status === "deleted").map((agent) => agent.sessionId));
-		for (const agent of agents) {
+		const archived = new Map<string, Set<string>>();
+		for (const { sessionId, registryId, status } of agents) {
+			if (status !== "deleted") continue;
+			const ids = archived.get(sessionId) ?? new Set<string>();
+			ids.add(registryId);
+			archived.set(sessionId, ids);
+		}
+		this.archivedRegistrations = archived;
+		for (const agent of this.registry.values()) {
 			if (!isValidAgentKey(agent.sessionId)) continue;
 			const remember = () => {
-				if (agent.status === "deleted") {
-					// Do not recreate pruned history metadata from the archive. But if we
-					// remember this session as ephemeral, preserve its registered identity.
-					if (this.registry.has(agent.sessionId) || !this.archivedKeys.has(agent.sessionId) ||
-						!this.store.knownAgents()[agent.sessionId]?.ephemeral) return;
-				} else if (this.registry.get(agent.sessionId) !== agent) return;
+				if (this.registry.get(agent.sessionId) !== agent) return;
 				this.store.rememberAgent(agent.sessionId, {
 					name: agent.name,
 					cwd: agent.cwd,
@@ -808,7 +810,7 @@ export class Hub {
 		const reg = this.registry.get(key);
 		if (reg) return { registryId: reg.registryId, teams: reg.teams };
 		const known = this.store.knownAgents()[key];
-		if (!known?.registryId) return undefined;
+		if (!known?.registryId || known.ephemeral) return undefined;
 		// Remembered before teams were recorded: with access rules in force an unknown team could hide a team-level
 		// "none", so such an agent counts as outside the registry (the fail-closed side) until the registry lists it.
 		if (!known.teams && !isEmptyAccess(this.options.config.access)) return undefined;
@@ -826,13 +828,26 @@ export class Hub {
 	private rememberEphemeral(key: string): void {
 		const live = this.live.get(key);
 		const known = this.store.knownAgents()[key];
-		if (!this.ephemeralPolicy.enabled || (this.options.registry && !this.registryHealthy) || this.registry.has(key) ||
-			this.archivedKeys.has(key) || !live?.ephemeral || (known && !known.ephemeral) || this.purging.has(key)) return;
-		this.store.rememberAgent(key, { name: basename(live.cwd).slice(0, 120) || "Pi session", ephemeral: true, disconnectedAt: undefined });
+		if (!live?.ephemeral || live.ws.readyState !== WebSocket.OPEN || (this.options.registry && !this.registryHealthy) ||
+			this.registry.has(key) || this.purging.has(key)) return;
+		const archived = this.archivedRegistrations.get(key);
+		const leavingTeam = known?.registryId !== undefined && archived?.has(known.registryId) === true;
+		// A new admission needs an enabled policy and no prior team identity.
+		// Keep tracking already-ephemeral sessions and completed demotions even
+		// while hidden, so the team ACL cannot survive an archive.
+		if (!known?.ephemeral && !leavingTeam && (known || archived || !this.ephemeralPolicy.enabled)) return;
+		this.store.rememberAgent(key, {
+			name: basename(live.cwd).slice(0, 120) || "Pi session",
+			cwd: undefined,
+			registryId: undefined,
+			teams: undefined,
+			ephemeral: true,
+			disconnectedAt: undefined,
+		});
 	}
 
 	private ephemeralVisible(userId: string, key: string): boolean {
-		if (!this.ephemeralPolicy.enabled || this.archivedKeys.has(key) || (this.options.registry && !this.registryHealthy)) return false;
+		if (!this.ephemeralPolicy.enabled || (this.options.registry && !this.registryHealthy)) return false;
 		const known = this.store.knownAgents()[key];
 		if (!known?.ephemeral) return false;
 		const live = this.live.get(key);
@@ -1359,19 +1374,19 @@ export class Hub {
 		return { ids: [...ids] };
 	}
 
-	/** Live team or ephemeral session, never an archived registration with an unrecognized bridge. */
+	/** A registered bridge or one currently eligible for unregistered use. */
 	private activeAgent(key: string): LiveAgent | undefined {
 		const live = this.live.get(key);
-		return this.registry.has(key) || (live?.ephemeral && this.store.knownAgents()[key]?.ephemeral) ? live : undefined;
+		if (this.registry.has(key)) return live;
+		return this.ephemeralPolicy.enabled && (!this.options.registry || this.registryHealthy) &&
+			live?.ephemeral && this.store.knownAgents()[key]?.ephemeral ? live : undefined;
 	}
 
 	/** Content is stored for registered agents and explicitly advertised TUI/RPC sessions. */
 	private async recordable(key: string): Promise<boolean> {
 		if (this.registry.has(key)) return true;
 		if (!this.store.knownAgents()[key]?.ephemeral) await this.syncRegistry();
-		if (this.registry.has(key)) return true;
-		return !this.purging.has(key) && this.ephemeralPolicy.enabled && (!this.options.registry || this.registryHealthy) &&
-			this.live.get(key)?.ephemeral === true && this.store.knownAgents()[key]?.ephemeral === true;
+		return !this.purging.has(key) && this.activeAgent(key) !== undefined;
 	}
 
 	private sanitizeAuthor(author: unknown): MessageAuthor | undefined {

@@ -10,7 +10,7 @@ export interface RegistryAgent {
 	name: string;
 	teams: string[];
 	cwd: string;
-	/** Deleted entries prevent reclassification as unregistered; they are not listed. */
+	/** Deleted entries confirm an archive transition; they are not listed as team agents. */
 	status: "active" | "inactive" | "deleted";
 }
 

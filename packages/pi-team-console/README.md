@@ -193,8 +193,14 @@ pin grants access. Once retention expires with no pins, the hub deletes the
 history, images and related state. These rules don't affect Pi's own transcripts.
 
 If the session later runs `team_register`, its team access rules apply to its
-entire retained history, including earlier messages, images, and cards. People
-who couldn't see it before may gain access. Registering after expiry deletion
+entire retained history, including earlier messages, images, and cards.
+Conversely, when a registration is archived with `team_delete_member`, a
+still-running session with an eligible TUI or RPC bridge moves back to **Other
+sessions**. Ephemeral access and retention then apply to the same history.
+Archiving does not stop Pi, and it does not by itself create an offline session.
+
+In either direction, people may gain or lose access to earlier activity. A pin
+preserves history but cannot grant access. Registering after expiry deletion
 has started does not recover expired history.
 
 Override these defaults with `"ephemeral": { "enabled": true, "graceSeconds": 30,
