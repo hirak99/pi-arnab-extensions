@@ -22,12 +22,14 @@ bridge does nothing on a machine without one.
 
 ## Setup
 
+### 1. Start the hub
+
 Run these from the repository root after `npm install`:
 
 ```bash
 ./node_modules/.bin/pi-team-console init --user arnab --name Arnab   # writes ~/.pi/agent/pi-team-console/config.json (0600), prompts for a password
 ./node_modules/.bin/pi-team-console add-user johnny --name Johnny    # more users; re-run to change a password
-./node_modules/.bin/pi-team-console serve                            # run the hub (use a service manager for a long-lived one)
+./node_modules/.bin/pi-team-console serve                            # run the hub in the foreground
 ```
 
 Equivalent npm scripts: `npm run init --workspace=pi-team-console -- --user arnab`,
@@ -42,9 +44,34 @@ want one.)
 `--password-stdin` reads the password from stdin for scripting. Passwords need
 at least 10 characters and are stored only as scrypt hashes.
 
-Top-level Pi TUI and RPC sessions connect automatically once
-`~/.pi/agent/pi-team-console/config.json` exists. No per-project setup is
-required. Existing sessions pick up bridge changes on their next `/reload`.
+This starts the hub only. To restart a foreground hub, stop it with `Ctrl+C`
+and rerun `serve`. For unattended startup, see [Running the hub as a service](#running-the-hub-as-a-service).
+
+### 2. Load the bridge in Pi
+
+The root `package.json` makes the hub available as an npm workspace, but its Pi
+extension list does not load the bridge. The bridge is opt-in so installing the
+monorepo doesn't start sending session activity to a configured hub. This does
+not affect the separate `team_*` tools provided by `pi-agentic-team`.
+
+With the hub running, try a new interactive Pi session from the repository root:
+
+```bash
+pi -e "$PWD/packages/pi-team-console/src/bridge/index.ts"
+```
+
+To load it by default, add the absolute path to
+`packages/pi-team-console/src/bridge/index.ts` to the `extensions` array in
+`~/.pi/agent/settings.json`. Start a fresh Pi session or run `/reload` in an idle
+one. Top-level TUI and RPC sessions with the bridge loaded connect automatically
+when the hub config exists.
+
+Run `/web status` in the Pi terminal to check the connection. An unknown `/web`
+command means the bridge isn't loaded. If it reports that it's waiting for the
+hub, check that the hub is running on the same machine under the same OS user
+and that both use the same `PI_TEAM_CONSOLE_DIR` if you override it. If it says
+it's connected but **Other sessions** is missing, check that both the hub and
+the bridge are up to date and the signed-in user has [ephemeral access](#access-who-may-see-and-talk-to-which-agent).
 
 - Child sessions (including subagents) and print/JSON runs do not connect.
   Start Pi with `PI_TEAM_CONSOLE=off` to opt a process out of the bridge.
@@ -92,7 +119,7 @@ times the budget.
   marked `Secure`. The server reads no forwarded headers. It warns when bound
   to a non-loopback address with `secure: false`.
 - Reload without restarting: send the hub `SIGHUP` (`systemctl --user reload
-  pi-team-console`). Users (added, removed, new password), `access`, `history`, `server.name`,
+  pi-team-console` if installed as a service). Users (added, removed, new password), `access`, `history`, `server.name`,
   `serverStats`, `push`, `toolDetails` and `messageDetails` take effect;
   a removed user or one with a new password is signed out everywhere. Changes
   to `server.host`, `port` or `secure` need a restart and are reported. A config that fails to parse is
@@ -530,13 +557,17 @@ switching to a model already in the catalog does not refresh.
 
 ## Running the hub as a service
 
+On Linux with systemd, create `~/.config/systemd/user/pi-team-console.service`.
+Substitute the absolute paths to Node.js 22 or newer and your checkout. If you
+use a custom config directory, also set `Environment=PI_TEAM_CONSOLE_DIR=/absolute/path/to/config-dir`
+in `[Service]`.
+
 ```ini
-# ~/.config/systemd/user/pi-team-console.service
 [Unit]
-Description=Pi web UI hub
+Description=Pi Team Console hub
 
 [Service]
-ExecStart=/usr/bin/env node --experimental-strip-types --disable-warning=ExperimentalWarning /path/to/pi-arnab-extensions/packages/pi-team-console/src/cli.ts serve
+ExecStart=/absolute/path/to/node --experimental-strip-types --disable-warning=ExperimentalWarning /absolute/path/to/pi-arnab-extensions/packages/pi-team-console/src/cli.ts serve
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 
@@ -544,8 +575,19 @@ Restart=on-failure
 WantedBy=default.target
 ```
 
-Then `systemctl --user enable --now pi-team-console`. A full Pi restart stops agents
-as usual; the hub keeps history and shows them offline until they reconnect.
+Stop any foreground `serve` instance before starting the service, so both hubs
+don't try to use the same port and socket. Then run:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now pi-team-console.service
+```
+
+Once the unit is installed, use `systemctl --user status pi-team-console.service`
+to check it and `systemctl --user restart pi-team-console.service` to restart it.
+For startup before login, also enable lingering with `loginctl enable-linger "$USER"`
+(this may require administrator approval). The unit starts only the hub, not Pi
+agents or a public tunnel. Agents with the bridge reconnect when the hub returns.
 
 ## Development
 
