@@ -65,14 +65,12 @@
   <!-- The agent's name and status line sit above both the chat and its board, because the board is the agent's too. -->
   <div class="agentbar" id="agentbar">
     <div class="chead" id="chead">
-      <div class="chead-primary">
-        <div class="chead-labels">
-          <h1 class="orig" id="chead-title">No agent selected</h1>
-          <span class="orig" id="chead-original" hidden></span>
-        </div>
-        <button class="session-action session-close" id="session-close" type="button" hidden>Close session</button>
+      <div class="chead-scroll" id="chead-scroll" tabindex="0" role="group" aria-label="Session details">
+        <h1 class="orig" id="chead-title">No agent selected</h1>
+        <span class="orig" id="chead-original" hidden></span>
+        <div class="chead-details" id="chead-details"></div>
       </div>
-      <div class="chead-details" id="chead-details"></div>
+      <button class="session-action session-close" id="session-close" type="button" hidden>Close session</button>
     </div>
     <div class="statuswrap">
       <div class="status" id="status" hidden>
