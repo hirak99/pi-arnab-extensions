@@ -439,40 +439,50 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
 - Long messages fold (> ~14 lines) unless they are flagged, highlighted,
   yours, or images.
 
-## Start and close unregistered sessions (opt-in)
+## Start and close unregistered sessions
 
-By default, the console can connect to an existing session but cannot start or
-close one. To enable these controls, add `sessionControls` to the hub config:
+When ephemerals are enabled, users with ephemeral `chat` access can start and
+close sessions. `view` does not grant either control. Give ephemeral `chat` only
+to trusted users: Pi runs as the hub's OS account, and the usual ephemeral ACL
+applies to the new session, not just to the person who started it.
+
+**New session → Scratch** creates an empty, owner-only directory at
+`~/pi-scratch/<session-id>/` on the hub host. It is a working directory, **not a
+sandbox**. Neither closing the session nor console history cleanup deletes its
+files. No extra config is required. To put new workspaces elsewhere, add this
+to your hub config and reload it:
 
 ```json
 {
   "sessionControls": {
-    "users": ["operator"],
-    "piPath": "/absolute/path/to/pi",
-    "maxSessions": 4,
-    "profiles": [
-      { "id": "scratch", "label": "Scratch", "cwd": "/absolute/path/to/scratch" }
-    ]
+    "scratchRoot": "/srv/pi-scratch"
   }
 }
 ```
 
-`operator` must be an existing console user with ephemeral `chat` access. A
-profile selects a fixed directory; the browser cannot pass a command, path, or
-Pi arguments. Grant this only to trusted operators: Pi runs as the hub's OS
-user, and the launched session is shared under the usual ephemeral ACL (not
-private to the person who started it). Leave `profiles` empty to permit closing
-without permitting starts. Settings apply on config reload.
+The hub creates the root if its account has permission to do so. For a path
+like `/srv/pi-scratch`, the host operator may need to create it first. The root
+must be an owner-only directory owned by the hub account, with trusted parent
+directories. Changes affect new sessions only; existing workspaces are not moved.
 
-**New session** launches a root Pi TUI with the bridge in dedicated tmux, using
-`tmuxPath` (default `/usr/bin/tmux`). Pi reads its own settings and credentials;
-other hub-service environment variables are not passed to the terminal. Use
-directories already trusted by Pi since startup prompts may need local terminal
-interaction. If the hub runs
-as a systemd user service, launches need a working user manager and
-`/usr/bin/systemd-run` to keep the terminals outside the hub's service cgroup.
-Sessions survive a hub restart, not a machine restart. To inspect a session
-that didn't connect, list or attach to the console's dedicated tmux server:
+Other optional `sessionControls` settings:
+
+- `enabled: false` turns off both controls. `users: ["operator"]` further
+  restricts them to named console users who also have ephemeral `chat` access.
+- `profiles` replaces Scratch with fixed `{ "id", "label", "cwd" }` entries.
+  `profiles: []` permits close but not start. The browser cannot pass a command,
+  path, or Pi arguments. Custom directories must be trusted by Pi to avoid
+  startup prompts that may require local terminal interaction.
+- `piPath` sets an absolute executable path; otherwise the hub searches its
+  absolute `PATH` entries and `~/.local/bin/pi`. `tmuxPath` defaults to
+  `/usr/bin/tmux`, and `maxSessions` defaults to `4`.
+
+Pi opens as a TUI with the bridge in dedicated tmux. It reads its own settings
+and credentials; hub-service secrets are not passed to the terminal. With a
+systemd user service, launching requires `/usr/bin/systemd-run` and a working
+user manager to keep the terminals outside the hub's service cgroup. Sessions
+survive a hub restart, not a machine restart. To inspect a session that didn't
+connect, list or attach to the console's dedicated tmux server:
 
 ```bash
 tmux -S ~/.pi/agent/pi-team-console/state/sessions.tmux list-sessions
@@ -486,7 +496,7 @@ doesn't connect still counts toward `maxSessions` until it exits.
 that interrupts a turn. It works only on connected, idle, unregistered sessions
 with an updated bridge and no active jobs, watches, subagents, or UI prompt.
 There is no forced kill. Closing preserves the chat under normal ephemeral
-retention. A session that has registered must be closed outside these controls.
+retention. A currently registered session must be closed outside these controls.
 
 ## Install as an app, and notifications
 

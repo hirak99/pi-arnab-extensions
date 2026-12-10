@@ -8,9 +8,9 @@ import { KEY, KEY2, agentOf, agentsMsg, fixture, login, openBridge, openBrowser 
 
 const USERS = ["arnab", "johnny"];
 const access = parseAccess({ default: { ephemeral: "chat" } }, USERS);
-const controls: SessionControlsConfig = {
-	users: ["arnab"], piPath: "/usr/local/bin/pi", tmuxPath: "/usr/bin/tmux", profiles: [{ id: "scratch", label: "Scratch", cwd: "/work/scratch" }], maxSessions: 2,
-};
+const controls = {
+	enabled: true, users: ["arnab"], piPath: "/usr/local/bin/pi", tmuxPath: "/usr/bin/tmux", profiles: [{ id: "scratch", label: "Scratch", cwd: "/work/scratch" }], maxSessions: 2,
+} satisfies SessionControlsConfig;
 const match = (id: string) => (m: HubToBrowser): m is Extract<HubToBrowser, { type: "sessionControlResult" }> => m.type === "sessionControlResult" && m.requestId === id;
 const ephemeral = { ephemeral: true } as const;
 const idle = { busy: false, sessionClose: true };
@@ -20,21 +20,70 @@ function latch() {
 	return { promise: new Promise<void>((done) => { release = done; }), release };
 }
 
-test("session control config is opt-in, bounded, and does not accept command fields", () => {
+test("session control overrides are optional, bounded, and do not accept command fields", () => {
 	const users = { arnab: { passwordHash: "scrypt$fixture" } };
 	assert.equal(parseConfig({ users }).sessionControls, undefined);
 	assert.deepEqual(parseConfig({ users, sessionControls: controls }).sessionControls, controls);
+	assert.deepEqual(parseConfig({ users, sessionControls: { scratchRoot: "/tmp/scratch" } }).sessionControls,
+		{ enabled: true, tmuxPath: "/usr/bin/tmux", maxSessions: 4, scratchRoot: "/tmp/scratch" });
+	assert.deepEqual(parseConfig({ users, sessionControls: { users: [], profiles: [] } }).sessionControls?.users, []);
 	for (const invalid of [
 		{ ...controls, users: ["unknown"] },
 		{ ...controls, piPath: "pi" },
 		{ ...controls, maxSessions: 0 },
+		{ ...controls, enabled: "false" },
+		{ ...controls, scratchRoot: "~/pi-scratch" },
+		{ ...controls, scratchRoot: "/tmp/#workspace" },
 		{ ...controls, profiles: [{ id: "a", label: "A", cwd: "/tmp/;", cmd: "shell" }] },
 		{ ...controls, profiles: [{ id: "a", label: "A", cwd: "/tmp/;" }] },
 		{ ...controls, profiles: [...controls.profiles, ...controls.profiles] },
 	]) assert.throws(() => parseConfig({ users, sessionControls: invalid }), /sessionControls/);
 });
 
-test("start requires a management grant and uses only the fixed profile, not browser operands", async () => {
+test("without sessionControls, chat offers Scratch and close while view stays read-only", async () => {
+	const mixed = parseAccess({ users: { arnab: { ephemeral: "chat" }, johnny: { ephemeral: "view" } } }, USERS);
+	const fx = await fixture(undefined, { agents: [] }, {
+		access: mixed,
+		sessionLaunch: async ({ key, profile }) => {
+			assert.deepEqual(profile, { id: "scratch", label: "Scratch" });
+			await openBridge(fx, key, idle, ephemeral);
+		},
+	});
+	try {
+		const chat = await openBrowser(fx, (await login(fx)).cookie!);
+		const view = await openBrowser(fx, (await login(fx, "johnny")).cookie!);
+		assert.deepEqual((await chat.waitFor(agentsMsg)).sessionControls?.profiles, [{ id: "scratch", label: "Scratch" }]);
+		assert.equal((await view.waitFor(agentsMsg)).sessionControls, undefined);
+		view.send({ type: "startSession", requestId: "view-start", profileId: "scratch" });
+		assert.equal((await view.waitFor(match("view-start"))).ok, false);
+		chat.send({ type: "startSession", requestId: "start", profileId: "scratch" });
+		const started = await chat.waitFor(match("start"));
+		assert.ok(started.ok && started.agentKey);
+		const key = started.agentKey;
+		await chat.waitFor((m) => agentsMsg(m) && agentOf(m, key)?.canCloseSession === true);
+		await view.waitFor((m) => agentsMsg(m) && agentOf(m, key)?.access === "view" && agentOf(m, key)?.canCloseSession !== true);
+		view.send({ type: "closeSession", requestId: "view-close", agentKey: key });
+		assert.equal((await view.waitFor(match("view-close"))).ok, false);
+	} finally {
+		await fx.cleanup();
+	}
+});
+
+for (const override of [{ enabled: false }, { users: [] }]) {
+	test(`explicit session control restriction ${JSON.stringify(override)} is respected`, async () => {
+		const fx = await fixture(undefined, { agents: [] }, {
+			access, sessionControls: { enabled: true, maxSessions: 4, tmuxPath: "/usr/bin/tmux", ...override },
+		});
+		try {
+			const chat = await openBrowser(fx, (await login(fx)).cookie!);
+			assert.equal((await chat.waitFor(agentsMsg)).sessionControls, undefined);
+		} finally {
+			await fx.cleanup();
+		}
+	});
+}
+
+test("an explicit allowlist restricts starts to its users and fixed profiles ignore browser operands", async () => {
 	const began = latch();
 	const release = latch();
 	const keys: string[] = [];

@@ -12,7 +12,7 @@ import { WebSocket, WebSocketServer } from "ws";
 
 import { atLeast, DEFAULT_EPHEMERAL, isEmptyAccess, levelFor, type AgentRef, type Level } from "../access.ts";
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
-import type { ConsoleConfig, ConsolePaths } from "../config.ts";
+import { DEFAULT_SESSION_CONTROLS, sessionProfiles, type ConsoleConfig, type ConsolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
 import { isThinkingLevel, MAX_MODEL_FAVORITES, MAX_MODEL_OPTIONS, parseModelPreset, type ModelOption } from "../model-picker.ts";
 import { isSubagentTool, MAX_SUBAGENT_MODELS, reportedModelRef, subagentModelText } from "../subagent-model.ts";
@@ -996,7 +996,9 @@ export class Hub {
 			if (this.closeCandidate(user, agent.key)) agent.canCloseSession = true;
 		}
 		const teams = [...new Set(agents.flatMap((agent) => agent.teams))].sort((a, b) => a.localeCompare(b));
-		const profiles = this.canManageSessions(user) ? this.options.config.sessionControls?.profiles.map(({ id, label }) => ({ id, label })) : undefined;
+		const profiles = this.canManageSessions(user)
+			? sessionProfiles(this.options.config.sessionControls ?? DEFAULT_SESSION_CONTROLS).map(({ id, label }) => ({ id, label }))
+			: undefined;
 		return { type: "agents", agents, teams, ...(profiles?.length ? { sessionControls: { profiles } } : {}) };
 	}
 
@@ -1430,9 +1432,9 @@ export class Hub {
 	// ── ephemeral lifecycle controls ───────────────────────────────────────────
 
 	private canManageSessions(user: string): boolean {
-		const { access, users, sessionControls } = this.options.config;
-		return !this.stopped && this.registryHealthy && this.ephemeralPolicy.enabled && Object.hasOwn(users, user) &&
-			sessionControls?.users.includes(user) === true && levelFor(access, user, undefined, Object.keys(users).length) === "chat";
+		const { access, users, sessionControls = DEFAULT_SESSION_CONTROLS } = this.options.config;
+		return !this.stopped && this.registryHealthy && this.ephemeralPolicy.enabled && sessionControls.enabled && Object.hasOwn(users, user) &&
+			(sessionControls.users === undefined || sessionControls.users.includes(user)) && levelFor(access, user, undefined, Object.keys(users).length) === "chat";
 	}
 
 	private sessionClosing(key: string): boolean {
@@ -1488,9 +1490,9 @@ export class Hub {
 			return respond(this.canManageSessions(user) ? error : "Permission to manage sessions changed.");
 		}
 
-		const settings = this.options.config.sessionControls;
-		const profile = settings?.profiles.find((p) => p.id === request.profileId);
-		if (!settings || !profile) return respond("Unknown session profile.");
+		const settings = this.options.config.sessionControls ?? DEFAULT_SESSION_CONTROLS;
+		const profile = sessionProfiles(settings).find((p) => p.id === request.profileId);
+		if (!profile) return respond("Unknown session profile.");
 		if (this.startingSession) return respond("A session is already starting. Wait for it to connect.");
 		const key = randomUUID();
 		let ready!: (value: boolean) => void;
@@ -1499,10 +1501,12 @@ export class Hub {
 		const timer = setTimeout(() => ready(false), SESSION_START_TIMEOUT_MS);
 		timer.unref();
 		try {
-			const authorized = () => this.options.config.sessionControls === settings && this.browserAuthenticated(browser) && this.canManageSessions(user);
+			const canManage = () => this.browserAuthenticated(browser) && this.canManageSessions(user);
+			const launchSettings = JSON.stringify(settings);
+			const authorized = () => canManage() && JSON.stringify(this.options.config.sessionControls ?? DEFAULT_SESSION_CONTROLS) === launchSettings;
 			await (this.options.sessionLaunch ?? launchSession)({ paths: this.options.paths, settings, profile, key, authorized });
 			if (!(await connected)) return respond("Pi was launched but didn't connect. Check the host terminal before retrying.");
-			if (authorized() && this.canSee(user, key) && this.activeAgent(key) && !this.registry.has(key)) return respond(undefined, key);
+			if (canManage() && this.canSee(user, key) && this.activeAgent(key) && !this.registry.has(key)) return respond(undefined, key);
 			return respond("The session is no longer available to you.");
 		} catch (error) {
 			return respond(error instanceof SessionLaunchError ? error.message : "The session could not be started.");

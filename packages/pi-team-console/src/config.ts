@@ -33,13 +33,29 @@ export interface SessionProfile {
 }
 
 export interface SessionControlsConfig {
-	/** Console users trusted to manage ephemeral sessions, in addition to chat access. */
-	users: string[];
+	enabled: boolean;
+	/** Optional further restriction on users with ephemeral chat access. */
+	users?: string[];
 	/** Absolute paths supplied by the host operator, never by a browser. */
 	piPath?: string;
 	tmuxPath: string;
+	scratchRoot?: string;
 	maxSessions: number;
-	profiles: SessionProfile[];
+	/** Omit for Scratch, or replace the list with operator-defined profiles. */
+	profiles?: SessionProfile[];
+}
+
+export const DEFAULT_SESSION_CONTROLS: SessionControlsConfig = {
+	enabled: true,
+	tmuxPath: "/usr/bin/tmux",
+	maxSessions: 4,
+};
+
+export const SCRATCH_PROFILE = { id: "scratch", label: "Scratch" } as const;
+export type SessionLaunchProfile = SessionProfile | typeof SCRATCH_PROFILE;
+
+export function sessionProfiles(settings: SessionControlsConfig): readonly SessionLaunchProfile[] {
+	return settings.profiles ?? [SCRATCH_PROFILE];
 }
 
 export interface ConsoleConfig {
@@ -58,7 +74,7 @@ export interface ConsoleConfig {
 	users: Record<string, ConsoleUser>;
 	/** Who may see and talk to which agent; see access.ts. Empty means everyone may chat with every team agent. */
 	access: AccessConfig;
-	/** Absent by default; the optional session launch/close control plane. */
+	/** Optional settings for controls otherwise granted by ephemeral chat access. */
 	sessionControls?: SessionControlsConfig;
 	history: { maxMessagesPerAgent: number };
 	/** Server stats shown to every user; see the README. Empty by default. */
@@ -199,7 +215,7 @@ export function parseConfig(raw: unknown): ConsoleConfig {
 
 function parseSessionControls(raw: unknown, users: Record<string, ConsoleUser>): SessionControlsConfig | undefined {
 	if (raw === undefined) return undefined;
-	if (!isRecord(raw) || Object.keys(raw).some((key) => !["users", "piPath", "tmuxPath", "maxSessions", "profiles"].includes(key))) {
+	if (!isRecord(raw) || Object.keys(raw).some((key) => !["enabled", "users", "piPath", "tmuxPath", "scratchRoot", "maxSessions", "profiles"].includes(key))) {
 		throw new ConfigError("Invalid sessionControls block");
 	}
 	const managers = raw.users === undefined ? [] : raw.users;
@@ -213,7 +229,7 @@ function parseSessionControls(raw: unknown, users: Record<string, ConsoleUser>):
 		}
 		return value;
 	};
-	const maxSessions = raw.maxSessions ?? 4;
+	const maxSessions = raw.maxSessions ?? DEFAULT_SESSION_CONTROLS.maxSessions;
 	if (typeof maxSessions !== "number" || !Number.isInteger(maxSessions) || maxSessions < 1 || maxSessions > 16) {
 		throw new ConfigError("sessionControls.maxSessions must be an integer from 1 to 16");
 	}
@@ -229,8 +245,15 @@ function parseSessionControls(raw: unknown, users: Record<string, ConsoleUser>):
 		ids.add(entry.id);
 		return { id: entry.id, label: entry.label.trim(), cwd: path(entry.cwd, "profiles.cwd") };
 	});
-	const piPath = raw.piPath === undefined && profiles.length === 0 ? undefined : path(raw.piPath, "piPath");
-	return { users: [...new Set<string>(managers)], ...(piPath ? { piPath } : {}), tmuxPath: path(raw.tmuxPath ?? "/usr/bin/tmux", "tmuxPath"), maxSessions, profiles };
+	return {
+		enabled: parseSwitch("sessionControls.enabled", raw.enabled, DEFAULT_SESSION_CONTROLS.enabled),
+		...(raw.users !== undefined ? { users: [...new Set<string>(managers)] } : {}),
+		...(raw.piPath !== undefined ? { piPath: path(raw.piPath, "piPath") } : {}),
+		tmuxPath: path(raw.tmuxPath ?? DEFAULT_SESSION_CONTROLS.tmuxPath, "tmuxPath"),
+		...(raw.scratchRoot !== undefined ? { scratchRoot: path(raw.scratchRoot, "scratchRoot") } : {}),
+		maxSessions,
+		...(raw.profiles !== undefined ? { profiles } : {}),
+	};
 }
 
 function parseSwitch(name: string, raw: unknown, fallback: boolean): boolean {
