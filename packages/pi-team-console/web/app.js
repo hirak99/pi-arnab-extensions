@@ -13,8 +13,10 @@ import { createModelPicker } from "./model-picker.js";
 import { initStats, renderStatsBar } from "./stats.js";
 import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, inputWaitText, itemsOf } from "./running.js";
 import { subagentCountText } from "./subagent-models.js";
+import { createSessionControls } from "./session-controls.js";
 
 const $ = (id) => document.getElementById(id);
+const sessionControls = createSessionControls((key) => requestAgent(key, "start"));
 let modelSocketReady = false;
 const modelPicker = createModelPicker(send, (key, current) => {
 	const a = selectedAgent();
@@ -39,7 +41,7 @@ function renderChatHeader() {
 	const a = selectedAgent();
 	const displayName = esc(agentLabel(a));
 	const state = a?.waitingForInput ? "waiting" : a?.state;
-	$("chead").innerHTML = a
+	$("chead-details").innerHTML = a
 		? `<h1 title="${displayName}">${displayName} ${a.access === "view" ? "" : '<span class="pencil" id="rename" title="Rename (alias only)">✎</span>'}` +
 			`<span class="pencil mutebtn${a.muted ? " on" : ""}" id="mutebtn" title="${a.muted ? "Unmute (unread dots are silenced)" : "Mute unread dots for this agent"}">🔕</span></h1>` +
 			// The slim line shown while the bars are folded away on phones: state, and open reviews.
@@ -48,6 +50,7 @@ function renderChatHeader() {
 			a.teams.map((t) => `<span class="tag">${esc(t)}</span>`).join("") +
 			(a.access === "view" ? '<span class="tag" title="You can view this agent but not message it">read-only</span>' : "")
 		: '<h1 class="orig">No agent selected</h1>';
+	sessionControls.render();
 }
 
 /** A status pill; tappable (opens the list of what is running) when the hub sent names. */
@@ -114,18 +117,22 @@ function ensureOpen() {
 	if (send({ type: "open", agentKey: store.selected })) store.openedKey = store.selected;
 }
 
-// A tapped notification names the agent to open: through the URL when it starts the app, or a message to a running one.
+// A notification or successful start can name an agent before it appears in the list.
 let pendingAgent = null;
-function requestAgent(key) {
-	if (!/^[0-9a-f-]{36}$/.test(key)) return;
-	pendingAgent = key;
+function requestAgent(key, source = "notification") {
+	if (!key || (source === "notification" && !/^[0-9a-f-]{36}$/.test(key))) return;
+	pendingAgent = { key, source };
 	applyPendingAgent();
 }
 function applyPendingAgent() {
-	if (!pendingAgent || !store.agents.some((a) => a.key === pendingAgent)) return;
-	const key = pendingAgent;
+	if (!pendingAgent || !store.agents.some((a) => a.key === pendingAgent.key)) return;
+	const { key } = pendingAgent;
 	pendingAgent = null;
 	selectAgent(key);
+}
+function resetSessionControls() {
+	if (pendingAgent?.source === "start") pendingAgent = null;
+	sessionControls.reset();
 }
 {
 	const fromUrl = new URLSearchParams(location.search).get("agent");
@@ -151,6 +158,9 @@ function handle(m) {
 		case "modelApplyResult":
 			modelPicker.receive(m);
 			break;
+		case "sessionControlResult":
+			sessionControls.receive(m);
+			break;
 		case "stats":
 			store.stats = m.sources ?? [];
 			renderStatsBar();
@@ -159,6 +169,7 @@ function handle(m) {
 			const before = agentLabel(selectedAgent());
 			store.agents = m.agents;
 			store.teams = m.teams ?? [];
+			sessionControls.setSnapshot(m.sessionControls);
 			modelSocketReady = true;
 			modelPicker.pruneCache(m.agents);
 			if (store.selected && !selectedAgent()) {
@@ -273,10 +284,12 @@ function connect() {
 		store.openedKey = null;
 		store.loadingOlder = false;
 		modelSocketReady = false;
+		resetSessionControls();
 		renderStatus();
 		$("banner").hidden = false;
 		// A failed upgrade is usually an expired session: check before retrying blindly.
 		const res = await fetch("/api/me").catch(() => null);
+		if (!active || socket !== ws) return;
 		if (res && res.status === 401) return showLogin();
 		const delay = Math.min(15000, 1000 * 1.7 ** attempt++) + Math.random() * 400;
 		timer = setTimeout(connect, delay);
@@ -308,6 +321,7 @@ function showLogin() {
 	ws = null;
 	setSocket(null);
 	modelSocketReady = false;
+	resetSessionControls();
 	modelPicker.reset();
 	Object.assign(store, { agents: [], teams: [], messages: [], marks: [], loaded: false, quote: null, openedKey: null });
 	setMarks([]);
@@ -339,6 +353,7 @@ async function login(e) {
 async function logout() {
 	active = false;
 	modelSocketReady = false;
+	resetSessionControls();
 	renderStatus();
 	await pushOffForSignOut();
 	await fetch("/api/logout", { method: "POST" }).catch(() => {});

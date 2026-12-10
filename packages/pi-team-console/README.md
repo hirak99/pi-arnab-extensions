@@ -439,6 +439,55 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
 - Long messages fold (> ~14 lines) unless they are flagged, highlighted,
   yours, or images.
 
+## Start and close unregistered sessions (opt-in)
+
+By default, the console can connect to an existing session but cannot start or
+close one. To enable these controls, add `sessionControls` to the hub config:
+
+```json
+{
+  "sessionControls": {
+    "users": ["operator"],
+    "piPath": "/absolute/path/to/pi",
+    "maxSessions": 4,
+    "profiles": [
+      { "id": "scratch", "label": "Scratch", "cwd": "/absolute/path/to/scratch" }
+    ]
+  }
+}
+```
+
+`operator` must be an existing console user with ephemeral `chat` access. A
+profile selects a fixed directory; the browser cannot pass a command, path, or
+Pi arguments. Grant this only to trusted operators: Pi runs as the hub's OS
+user, and the launched session is shared under the usual ephemeral ACL (not
+private to the person who started it). Leave `profiles` empty to permit closing
+without permitting starts. Settings apply on config reload.
+
+**New session** launches a root Pi TUI with the bridge in dedicated tmux, using
+`tmuxPath` (default `/usr/bin/tmux`). Pi reads its own settings and credentials;
+other hub-service environment variables are not passed to the terminal. Use
+directories already trusted by Pi since startup prompts may need local terminal
+interaction. If the hub runs
+as a systemd user service, launches need a working user manager and
+`/usr/bin/systemd-run` to keep the terminals outside the hub's service cgroup.
+Sessions survive a hub restart, not a machine restart. To inspect a session
+that didn't connect, list or attach to the console's dedicated tmux server:
+
+```bash
+tmux -S ~/.pi/agent/pi-team-console/state/sessions.tmux list-sessions
+tmux -S ~/.pi/agent/pi-team-console/state/sessions.tmux attach-session -t 'pi-SESSION_ID'
+```
+
+Use the actual console directory if it is overridden. A session that starts but
+doesn't connect still counts toward `maxSessions` until it exits.
+
+**Close session** requests Pi's graceful shutdown; it is not the **Stop** button
+that interrupts a turn. It works only on connected, idle, unregistered sessions
+with an updated bridge and no active jobs, watches, subagents, or UI prompt.
+There is no forced kill. Closing preserves the chat under normal ephemeral
+retention. A session that has registered must be closed outside these controls.
+
 ## Install as an app, and notifications
 
 The console is an installable web app (PWA). In Firefox on Android open the menu and
