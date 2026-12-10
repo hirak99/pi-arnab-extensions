@@ -11,7 +11,7 @@ import { initPush, syncPush, pushOffForSignOut, renderPushPrefs } from "./push.j
 import { fmtCount, hasContext, limitTick } from "./context-format.js";
 import { createModelPicker } from "./model-picker.js";
 import { initStats, renderStatsBar } from "./stats.js";
-import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, itemsOf } from "./running.js";
+import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, inputWaitText, itemsOf } from "./running.js";
 import { subagentCountText } from "./subagent-models.js";
 
 const $ = (id) => document.getElementById(id);
@@ -38,11 +38,12 @@ function renderUser() {
 function renderChatHeader() {
 	const a = selectedAgent();
 	const displayName = esc(agentLabel(a));
+	const state = a?.waitingForInput ? "waiting" : a?.state;
 	$("chead").innerHTML = a
 		? `<h1 title="${displayName}">${displayName} ${a.access === "view" ? "" : '<span class="pencil" id="rename" title="Rename (alias only)">✎</span>'}` +
 			`<span class="pencil mutebtn${a.muted ? " on" : ""}" id="mutebtn" title="${a.muted ? "Unmute (unread dots are silenced)" : "Mute unread dots for this agent"}">🔕</span></h1>` +
 			// The slim line shown while the bars are folded away on phones: state, and open reviews.
-			`<span class="sline"><span class="dot ${esc(a.state)}"></span>${esc(a.state === "busy" ? `working${a.activity ? ` · ${a.activity}` : ""}` : a.state === "waiting" ? `waiting on ${a.subagents} subagent${a.subagents === 1 ? "" : "s"}` : a.state)}${a.flags > 0 ? ` · ⚑ ${a.flags}` : ""}</span>` +
+			`<span class="sline"><span class="dot ${esc(state)}"></span>${esc(a.waitingForInput ? inputWaitText(a) : a.state === "busy" ? `working${a.activity ? ` · ${a.activity}` : ""}` : a.state === "waiting" ? `waiting on ${a.subagents} subagent${a.subagents === 1 ? "" : "s"}` : a.state)}${a.flags > 0 ? ` · ⚑ ${a.flags}` : ""}</span>` +
 			`<span class="orig" title="${esc(a.name)}">${esc(a.name)}</span>` +
 			a.teams.map((t) => `<span class="tag">${esc(t)}</span>`).join("") +
 			(a.access === "view" ? '<span class="tag" title="You can view this agent but not message it">read-only</span>' : "")
@@ -61,7 +62,8 @@ function renderStatus() {
 	const pills = [];
 	const context = [];
 	if (a) {
-		if (a.state === "busy") pills.push(`<span class="pill busy">● Working${a.activity ? ` · ${esc(a.activity)}` : ""}</span>`);
+		if (a.waitingForInput) pills.push(`<span class="pill waiting" title="Respond in the Pi session">◌ ${esc(inputWaitText(a))}</span>`);
+		else if (a.state === "busy") pills.push(`<span class="pill busy">● Working${a.activity ? ` · ${esc(a.activity)}` : ""}</span>`);
 		else if (a.state === "waiting") pills.push(runPill(a, "subagents", "waiting", `◌ ${waitingText(a).replace(/^waiting/, "Waiting")}`));
 		else if (a.state === "idle") pills.push(`<span class="pill idle">● Idle${a.idleSince ? ` · ${esc(dur(a.idleSince))}` : ""}</span>`);
 		else pills.push('<span class="pill">● Offline</span>');

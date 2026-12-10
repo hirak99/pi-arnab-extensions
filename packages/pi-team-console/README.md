@@ -316,6 +316,13 @@ sessions) lives under `state/` in the same directory, mode 0700/0600.
   "…and N more" beyond that. Watcher commands are never sent, only name, mode
   and interval. Jobs and watchers are named by the `pi-background-jobs` and
   `pi-watch` status APIs; subagents by the `subagents:*` events.
+- **Waiting for input** appears in the status bar and agent list when a live Pi
+  session reports a blocking extension UI prompt, with the current tool name
+  when known. It is separate
+  from waiting on subagents and clears when the prompt closes or the agent goes
+  offline. Respond in Pi; the console does not mirror prompt text or actions.
+  Screens that do not emit Pi's `ui_prompt_start` / `ui_prompt_end` events are
+  not detected.
 - **Subagent models**: the top status bar and inline `Agent` and
   `SubagentWorkflow` chips show reported models, not requested launch settings.
   The labels appear once the subagent has reported work. Hover or open a chip

@@ -228,6 +228,8 @@ export interface AgentStatus {
 	/** The bridge supports the structured model picker. */
 	modelPicker?: boolean;
 	busy?: boolean;
+	/** Pi is blocked on an extension UI prompt. Sent as false to clear merged status. */
+	waitingForInput?: boolean;
 	/** Short description of current work, e.g. the running tool. */
 	activity?: string | null;
 	model?: string | null;
@@ -267,6 +269,8 @@ export interface AgentSummary {
 	state: AgentState;
 	/** True while the bridge is connected, i.e. the chat can reach the agent. */
 	connected: boolean;
+	/** A live Pi prompt is open, independently of turn or subagent state. */
+	waitingForInput?: true;
 	activity?: string;
 	model?: string;
 	thinking?: string;

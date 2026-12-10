@@ -68,6 +68,11 @@ export function titleFor(agent, kind, now = Date.now()) {
 	return lines.join("\n");
 }
 
+/** Keep the existing tool label when known; the prompt contents never leave Pi. */
+export function inputWaitText(agent) {
+	return agent.activity ? `Waiting for input · ${agent.activity}` : "Waiting for input";
+}
+
 /** "waiting on a, b" when the names are known and few; otherwise the count. */
 export function waitingText(agent) {
 	const items = itemsOf(agent, "subagents");

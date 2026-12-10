@@ -1,5 +1,5 @@
 // Agent list: search, team/status filters, pinned section, rows.
-import { titleFor, waitingText } from "./running.js";
+import { titleFor, waitingText, inputWaitText } from "./running.js";
 import { store, send, selectAgent } from "./store.js";
 import { esc, dur, plainInline } from "./render.js";
 import { modelLabel } from "./model-label.js";
@@ -17,6 +17,7 @@ function visible(a) {
 }
 
 function secondLine(a) {
+	if (a.waitingForInput) return { cls: "input-wait", text: inputWaitText(a) };
 	if (a.flags > 0) return { cls: "flag", text: `⚑ ${plainInline(a.flagTitle) || "Needs review"}` };
 	if (a.state === "offline") return { text: "offline" };
 	if (a.state === "busy") return { text: a.activity || "working…" };
@@ -27,6 +28,7 @@ function secondLine(a) {
 
 function row(a) {
 	const line = secondLine(a);
+	const dot = a.waitingForInput ? "waiting" : a.state;
 	const displayName = esc(label(a));
 	const name = esc(a.name);
 	const unread = a.unread > 0 && !(a.flags > 0);
@@ -44,7 +46,7 @@ function row(a) {
 	].join("");
 	const cls = ["agent", a.key === store.selected ? "sel" : "", a.flags > 0 ? "flagged" : a.highlights > 0 ? "starred" : "", a.pinned ? "pinned" : "", a.muted ? "muted" : ""].join(" ");
 	return `<div class="${cls}" data-key="${esc(a.key)}">
-		<span class="ctl"><span class="pin" title="${a.pinned ? "Unpin" : "Pin to top"}">📌</span><span class="mute" title="${a.muted ? "Unmute" : "Mute unread dots"}">🔕</span></span><div class="dot ${esc(a.state)}" title="${esc(a.state)}"></div>
+		<span class="ctl"><span class="pin" title="${a.pinned ? "Unpin" : "Pin to top"}">📌</span><span class="mute" title="${a.muted ? "Unmute" : "Mute unread dots"}">🔕</span></span><div class="dot ${esc(dot)}" title="${a.waitingForInput ? "Waiting for input" : esc(a.state)}"></div>
 		<div><div class="alias${unread ? " unread" : ""}" title="${displayName}">${displayName}${unread ? '<span class="udot"></span>' : ""}</div>
 		<div class="orig" title="${name}">${name}${model ? ` <span class="model" title="${esc(a.model)}">· ${esc(model)}</span>` : ""}</div><div class="line2 ${line.cls ?? ""}">${esc(line.text)}</div></div>
 		<div class="chips">${chips}</div></div>`;

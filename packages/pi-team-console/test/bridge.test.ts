@@ -306,6 +306,64 @@ test("/web stop disconnects one session and /web start reconnects it", async () 
 	});
 });
 
+test("Pi prompt presence is separate from turn state and does not send the prompt text", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		await fake.fire("agent_start", {}, ctx);
+		const appeared = browser.next((m) => agentsMsg(m) && agentOf(m)?.waitingForInput === true, "blocking UI prompt");
+		await fake.fire("ui_prompt_start", { kind: "confirm", title: "private prompt fixture" }, ctx);
+		const waiting = await appeared;
+		assert.ok(agentsMsg(waiting));
+		assert.equal(agentOf(waiting)?.state, "busy");
+		assert.ok(!JSON.stringify(waiting).includes("private prompt fixture"));
+
+		const cleared = browser.next(agentsMsg, "prompt closed while still busy");
+		await fake.fire("ui_prompt_end", { kind: "confirm" }, ctx);
+		const after = await cleared;
+		assert.ok(agentsMsg(after));
+		assert.equal(agentOf(after)?.waitingForInput, undefined);
+		assert.equal(agentOf(after)?.state, "busy");
+
+		await fake.fire("agent_settled", {}, ctx);
+		const idlePrompt = browser.next((m) => agentsMsg(m) && agentOf(m)?.waitingForInput === true, "idle custom UI");
+		await fake.fire("ui_prompt_start", { kind: "custom" }, ctx);
+		const idle = await idlePrompt;
+		assert.ok(agentsMsg(idle));
+		assert.equal(agentOf(idle)?.state, "idle");
+	});
+});
+
+test("a blocking UI prompt is re-advertised on reconnect and never appears offline", async () => {
+	await withExtension(async ({ browser, fake, ctx }) => {
+		const web = fake.commands.get("web");
+		assert.ok(web);
+		const appeared = browser.next((m) => agentsMsg(m) && agentOf(m)?.waitingForInput === true);
+		await fake.fire("ui_prompt_start", { kind: "input" }, ctx);
+		await appeared;
+
+		const offline = browser.next((m) => agentsMsg(m) && agentOf(m)?.connected === false);
+		await web.handler("stop", ctx);
+		const disconnected = await offline;
+		assert.ok(agentsMsg(disconnected));
+		assert.equal(agentOf(disconnected)?.waitingForInput, undefined);
+
+		const resumed = browser.next((m) => agentsMsg(m) && agentOf(m)?.connected === true);
+		await web.handler("start", ctx);
+		const reconnected = await resumed;
+		assert.ok(agentsMsg(reconnected));
+		assert.equal(agentOf(reconnected)?.waitingForInput, true);
+
+		const offlineAgain = browser.next((m) => agentsMsg(m) && agentOf(m)?.connected === false);
+		await web.handler("stop", ctx);
+		await offlineAgain;
+		await fake.fire("ui_prompt_end", { kind: "input" }, ctx);
+		const resumedAgain = browser.next((m) => agentsMsg(m) && agentOf(m)?.connected === true);
+		await web.handler("start", ctx);
+		const afterClose = await resumedAgain;
+		assert.ok(agentsMsg(afterClose));
+		assert.equal(agentOf(afterClose)?.waitingForInput, undefined);
+	});
+});
+
 test("web prompts reach the agent attributed, are not echoed back, and the reply is mirrored", async () => {
 	await withExtension(async ({ browser, fake, ctx }) => {
 		browser.send({ type: "send", agentKey: KEY, text: "run the tests" });

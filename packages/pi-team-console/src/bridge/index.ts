@@ -86,6 +86,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	let client: BridgeClient | null = null;
 	let enabled = false;
 	let busy = false;
+	let waitingForInput = false;
 	let activity: string | null = null;
 	/** Set from the moment Pi starts compacting until it ends, whatever triggered it. */
 	let compacting = false;
@@ -159,6 +160,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		return {
 			modelPicker: true,
 			busy: working(),
+			waitingForInput,
 			activity: compacting ? "compacting context…" : activity,
 			...(model ? { model } : {}),
 			...(thinking ? { thinking } : {}),
@@ -498,6 +500,8 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 	}
 
 	function onConnected(): void {
+		// A prompt may have opened or closed between the hello snapshot and welcome.
+		pushStatus();
 		registerWebTools();
 		const ack = Reflect.get(globalThis, RELOAD_ACK_KEY) as { sessionId: string } | undefined;
 		if (ack && ack.sessionId === sessionId) {
@@ -853,6 +857,19 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 
 	// ── mirrored events ───────────────────────────────────────────────────────
 
+	// Pi emits one start/end pair for the outermost blocking UI prompt. Only
+	// mirror its presence: titles and answers can contain private data.
+	pi.on("ui_prompt_start", async () => {
+		if (!isRoot || waitingForInput) return;
+		waitingForInput = true;
+		pushStatus();
+	});
+	pi.on("ui_prompt_end", async () => {
+		if (!waitingForInput) return;
+		waitingForInput = false;
+		pushStatus();
+	});
+
 	pi.on("agent_start", async (_event: AnyCtx, ctx: AnyCtx) => {
 		if (ctx) ctxRef = ctx;
 		busy = true;
@@ -1001,6 +1018,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		ctxRef = ctx;
 		sessionId = ctx.sessionManager?.getSessionId?.() ?? null;
 		busy = false;
+		waitingForInput = false;
 		compacting = false;
 		compactAnnounced = false;
 		activity = null;
@@ -1020,6 +1038,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		stopBridge();
 		releaseRoot();
 		isRoot = false;
+		waitingForInput = false;
 		ctxRef = null;
 		sessionId = null;
 	});

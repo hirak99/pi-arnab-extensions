@@ -772,6 +772,7 @@ export class Hub {
 			...(reg ? { registryId: reg.registryId } : known?.registryId ? { registryId: known.registryId } : {}),
 			state,
 			connected: Boolean(live),
+			...(status?.waitingForInput === true ? { waitingForInput: true } : {}),
 			...(status?.activity ? { activity: status.activity } : {}),
 			...(status?.model ? { model: status.model } : {}),
 			...(status?.thinking ? { thinking: status.thinking } : {}),

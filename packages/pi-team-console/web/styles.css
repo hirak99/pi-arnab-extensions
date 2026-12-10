@@ -108,6 +108,7 @@ aside { grid-column:1; grid-row:2 / -1; background:var(--panel); border-right:1p
 .orig { color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .line2 { color:var(--muted); font-size:12px; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .line2.flag { color:var(--flag); font-weight:600; }
+.line2.input-wait { color:var(--waiting); }
 .chips { display:flex; flex-wrap:wrap; gap:3px; justify-content:flex-end; align-content:flex-start; max-width:84px; }
 .chip { font-size:11px; padding:1px 7px; border-radius:999px; background:var(--panel2); color:var(--muted); border:1px solid var(--line); white-space:nowrap; }
 .chip.flag { color:var(--flag); background:var(--flag-bg); border-color:#6b3d17; font-weight:700; }
