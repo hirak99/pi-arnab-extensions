@@ -42,6 +42,9 @@ export interface KnownAgent {
 	cwd?: string;
 	registryId?: string;
 	teams?: string[];
+	/** Only explicitly advertised, never-registered TUI/RPC sessions have this. */
+	ephemeral?: true | undefined;
+	disconnectedAt?: number | undefined;
 	lastSeen: string;
 }
 
@@ -588,6 +591,10 @@ export class HubStore {
 		return this.state.users[user]?.pins.includes(key) ?? false;
 	}
 
+	hasPin(key: string): boolean {
+		return Object.values(this.state.users).some((prefs) => prefs.pins.includes(key));
+	}
+
 	isMuted(user: string, key: string): boolean {
 		return this.state.users[user]?.muted?.includes(key) ?? false;
 	}
@@ -632,6 +639,13 @@ export class HubStore {
 		return this.state.agents;
 	}
 
+	setDisconnected(key: string, at: number): void {
+		const known = this.state.agents[key];
+		if (!known?.ephemeral || known.disconnectedAt !== undefined) return;
+		known.disconnectedAt = at;
+		this.touch();
+	}
+
 	rememberAgent(key: string, info: Omit<KnownAgent, "lastSeen">): void {
 		const previous = this.state.agents[key];
 		const next: KnownAgent = { ...previous, ...info, lastSeen: new Date().toISOString() };
@@ -674,11 +688,12 @@ export class HubStore {
 	async pruneAgent(key: string): Promise<void> {
 		const messages = await this.history(key);
 		const images = messages.flatMap((m) => (m.image ? [m.image.id] : []));
-		this.histories.delete(key);
 		await this.serialize(`history:${key}`, async () => {
-			await rm(this.historyFile(key), { force: true });
+			// Keep the history as a retryable record of owned image ids until those are gone.
 			for (const id of images) await this.deleteImage(id);
+			await rm(this.historyFile(key), { force: true });
 		});
+		this.histories.delete(key);
 		delete this.state.agents[key];
 		delete this.state.aliases[key];
 		this.state.marks = this.state.marks.filter((mark) => mark.agentKey !== key);

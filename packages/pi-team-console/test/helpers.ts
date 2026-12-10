@@ -167,14 +167,19 @@ export async function openBrowser(fx: Fixture, cookie: string): Promise<Client<H
 	return client;
 }
 
-export async function openBridge(fx: Fixture, key = KEY, status: Record<string, unknown> = { busy: false }): Promise<Client<HubToBridge>> {
+export async function openBridge(
+	fx: Fixture,
+	key = KEY,
+	status: Record<string, unknown> = { busy: false },
+	options: { ephemeral?: true; cwd?: string } = {},
+): Promise<Client<HubToBridge>> {
 	const ws = new WebSocket(`ws+unix://${fx.hub.socketPath}:/agent`);
 	const client = new Client<HubToBridge>(ws);
 	await new Promise<void>((resolveOpen, rejectOpen) => {
 		ws.once("open", () => resolveOpen());
 		ws.once("error", rejectOpen);
 	});
-	client.send({ type: "hello", protocol: 1, sessionId: key, cwd: "/work/ml", pid: 123, status } satisfies BridgeToHub);
+	client.send({ type: "hello", protocol: 1, sessionId: key, cwd: "/work/ml", pid: 123, status, ...options } satisfies BridgeToHub);
 	await client.waitFor((m): m is Extract<HubToBridge, { type: "welcome" }> => m.type === "welcome", "welcome");
 	return client;
 }

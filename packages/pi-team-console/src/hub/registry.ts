@@ -10,8 +10,8 @@ export interface RegistryAgent {
 	name: string;
 	teams: string[];
 	cwd: string;
-	/** `active` registrations belong to a running Pi; `inactive` ones exited. */
-	status: "active" | "inactive";
+	/** Deleted entries prevent reclassification as unregistered; they are not listed. */
+	status: "active" | "inactive" | "deleted";
 }
 
 export type RegistrySource = () => Promise<RegistryAgent[]>;
@@ -24,16 +24,14 @@ export function defaultTeamDir(env: NodeJS.ProcessEnv = process.env): string {
 export function teamRegistrySource(root: string = defaultTeamDir()): RegistrySource {
 	const store = new TeamStore(root);
 	return async () => {
-		const agents = await store.listAgents(true);
-		return agents
-			.filter((agent) => agent.status === "active" || agent.status === "inactive")
-			.map((agent) => ({
-				sessionId: agent.session_id,
-				registryId: agent.agent_id,
-				name: agent.name,
-				teams: agent.teams ?? [],
-				cwd: agent.cwd,
-				status: agent.status as "active" | "inactive",
-			}));
+		const agents = await store.listAgents(true, true);
+		return agents.map((agent) => ({
+			sessionId: agent.session_id,
+			registryId: agent.agent_id,
+			name: agent.name,
+			teams: agent.teams ?? [],
+			cwd: agent.cwd,
+			status: agent.status,
+		}));
 	};
 }

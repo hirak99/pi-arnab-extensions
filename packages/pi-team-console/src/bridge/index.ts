@@ -461,6 +461,10 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		if (Reflect.get(globalThis, OWNER_KEY) === self) Reflect.deleteProperty(globalThis, OWNER_KEY);
 	}
 
+	function bridgeAllowed(ctx: AnyCtx): boolean {
+		return process.env.PI_TEAM_CONSOLE?.trim().toLowerCase() !== "off" && ctx.mode !== "print" && ctx.mode !== "json";
+	}
+
 	function startBridge(ctx: AnyCtx): void {
 		if (!sessionId || client) return;
 		enabled = true;
@@ -471,6 +475,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 			sessionId,
 			cwd: ctx.cwd ?? process.cwd(),
 			status: currentStatus,
+			...(ctx.mode === "tui" || ctx.mode === "rpc" ? { ephemeral: true } : {}),
 			onPrompt: (prompt) => handlePrompt(prompt),
 			onModelRequest: (request) => void handleModelRequest(request),
 			onConnectionChange: (connected) => {
@@ -1030,7 +1035,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		// machine; with no config the extension stays inert. /web stop lasts until
 		// the next session start or reload.
 		isRoot = claimRoot();
-		if (isRoot && existsSync(consolePaths(consoleDir()).config)) startBridge(ctx);
+		if (isRoot && bridgeAllowed(ctx) && existsSync(consolePaths(consoleDir()).config)) startBridge(ctx);
 		void event;
 	});
 
@@ -1053,6 +1058,7 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 			};
 			if (sub === "start") {
 				if (client) return say("Already connected to the web hub.");
+				if (!bridgeAllowed(ctx)) return say("Team Console is disabled for this session.", "warning");
 				if (!isRoot) return say("This is not the main session of its process (for example a subagent), so it does not connect.", "warning");
 				sessionId = ctx.sessionManager?.getSessionId?.() ?? sessionId;
 				startBridge(ctx);

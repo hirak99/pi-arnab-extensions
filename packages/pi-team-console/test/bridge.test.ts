@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { parseAccess } from "../src/access.ts";
 import piTeamConsole, { STARTUP_COUNT_RETRY_MS } from "../src/bridge/index.ts";
 import { BridgeClient } from "../src/bridge/client.ts";
 import { classifyForeignUserText, customNoteText, formatLimit, formatWebPrompt, toolLabel } from "../src/bridge/format.ts";
@@ -264,6 +265,50 @@ test("with no hub config on the machine the bridge stays inert", async () => {
 		else process.env.PI_TEAM_CONSOLE_DIR = previous;
 		await fx.cleanup();
 		await rm(cwd, { recursive: true, force: true });
+	}
+});
+
+test("root TUI and RPC advertise ephemeral sessions, but print, JSON and opt-out do not connect", async () => {
+	const access = parseAccess({ default: { ephemeral: "chat" } }, ["arnab", "johnny"]);
+	const fx = await fixture(undefined, { agents: [] }, { access });
+	const oldDir = process.env.PI_TEAM_CONSOLE_DIR;
+	const oldMode = process.env.PI_TEAM_CONSOLE;
+	process.env.PI_TEAM_CONSOLE_DIR = fx.dir;
+	try {
+		await writeFile(join(fx.dir, "config.json"), "{}");
+		const browser = await openBrowser(fx, (await login(fx)).cookie!);
+		await browser.waitFor(agentsMsg);
+		for (const [mode, off] of [["tui", false], ["rpc", false], ["print", false], ["json", false], ["tui", true]] as const) {
+			const key = `sample-${mode}-${off ? "off" : "on"}`;
+			if (off) process.env.PI_TEAM_CONSOLE = " OFF ";
+			else delete process.env.PI_TEAM_CONSOLE;
+			const fake = fakePi();
+			piTeamConsole(fake.pi);
+			let said = "";
+			const ctx = { ...fakeCtx("/work/fixture"), mode, sessionManager: { getSessionId: () => key } };
+			const cmdCtx = { ...ctx, ui: { ...ctx.ui, notify: (text: string) => { said = text; } } };
+			const command = fake.commands.get("web")!;
+			try {
+				await fake.fire("session_start", { reason: "startup" }, ctx);
+				if (!off && (mode === "tui" || mode === "rpc")) {
+					await browser.waitFor((m) => agentsMsg(m) && agentOf(m, key)?.ephemeral === true && agentOf(m, key)?.connected === true);
+				} else {
+					await command.handler("status", cmdCtx);
+					assert.match(said, /Not connected/);
+					await command.handler("start", cmdCtx);
+					assert.match(said, /disabled/);
+					assert.equal(fx.hub.store.knownAgents()[key], undefined);
+				}
+			} finally {
+				await fake.fire("session_shutdown", { reason: "quit" }, ctx);
+			}
+		}
+	} finally {
+		if (oldDir === undefined) delete process.env.PI_TEAM_CONSOLE_DIR;
+		else process.env.PI_TEAM_CONSOLE_DIR = oldDir;
+		if (oldMode === undefined) delete process.env.PI_TEAM_CONSOLE;
+		else process.env.PI_TEAM_CONSOLE = oldMode;
+		await fx.cleanup();
 	}
 });
 

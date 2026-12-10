@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmod, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { WebSocket, WebSocketServer } from "ws";
 
-import { atLeast, isEmptyAccess, levelFor, type AgentRef, type Level } from "../access.ts";
+import { atLeast, DEFAULT_EPHEMERAL, isEmptyAccess, levelFor, type AgentRef, type Level } from "../access.ts";
 import { LoginThrottle, SessionStore, SESSION_TTL_MS, verifyAgainstDummy, verifyPassword } from "../auth.ts";
 import type { ConsoleConfig, ConsolePaths } from "../config.ts";
 import { MAX_IMAGE_BYTES, sniffImage } from "../image.ts";
@@ -112,6 +112,7 @@ interface LiveAgent {
 	cwd: string;
 	pid: number;
 	connectedAt: string;
+	ephemeral?: true;
 	idleSince?: string;
 	alive: boolean;
 }
@@ -239,9 +240,18 @@ export class Hub {
 	private registryTimer: NodeJS.Timeout | undefined;
 	private agentsTimer: NodeJS.Timeout | undefined;
 	private pruneTimer: NodeJS.Timeout | undefined;
+	private ephemeralTimer: NodeJS.Timeout | undefined;
+	private registryHealthy = false;
+	private archivedKeys = new Set<string>();
+	private ephemeralPrune: Promise<string[]> | undefined;
+	private purging = new Map<string, Promise<void>>();
 	private registryRefresh: Promise<void> | undefined;
 	/** Per bridge connection: the tail of its sequential message queue. */
 	private bridgeTails = new Map<WebSocket, Promise<void>>();
+	private bridgeKeys = new Map<WebSocket, string>();
+	private pendingHellos = new Map<WebSocket, string>();
+	private browserWork = new Set<Promise<void>>();
+	private closingBridges = new Map<string, Promise<void>>();
 	private stopped = false;
 	private stats: StatsRunner;
 	private push: PushService | undefined;
@@ -287,7 +297,22 @@ export class Hub {
 	// ── lifecycle ──────────────────────────────────────────────────────────────
 
 	async start(): Promise<void> {
+		await mkdir(this.options.paths.state, { recursive: true, mode: 0o700 });
+		await chmod(this.options.paths.state, 0o700);
+		await this.claimSocket();
+		this.agentServer = createServer((_req, res) => {
+			res.writeHead(404).end();
+		});
+		await new Promise<void>((resolveListen, rejectListen) => {
+			this.agentServer?.once("error", rejectListen);
+			this.agentServer?.listen(this.options.paths.socket, () => resolveListen());
+		});
+		await chmod(this.options.paths.socket, 0o600);
 		await this.store.load();
+		const now = Date.now();
+		// A crash may leave a session marked connected; grant it a new grace and
+		// retention window rather than guessing that an idle session was absent.
+		for (const key of Object.keys(this.store.knownAgents())) this.store.setDisconnected(key, now);
 		this.push = await PushService.open(this.options.paths.pushFile, {
 			...(this.options.pushSend ? { sender: this.options.pushSend } : {}),
 			...(this.options.pushHosts ? { hostSuffixes: this.options.pushHosts } : {}),
@@ -297,23 +322,14 @@ export class Hub {
 		await this.refreshRegistry();
 		await this.pruneStaleAgents();
 
-		await this.claimSocket();
 		this.agentWss = new WebSocketServer({ noServer: true, maxPayload: MAX_BRIDGE_PAYLOAD });
-		this.agentServer = createServer((_req, res) => {
-			res.writeHead(404).end();
-		});
 		this.agentServer.on("upgrade", (req, socket, head) => {
-			if (new URL(req.url ?? "/", "http://hub").pathname !== "/agent") {
+			if (this.stopped || new URL(req.url ?? "/", "http://hub").pathname !== "/agent") {
 				socket.destroy();
 				return;
 			}
 			this.agentWss?.handleUpgrade(req, socket, head, (ws) => this.onBridgeConnection(ws));
 		});
-		await new Promise<void>((resolveListen, rejectListen) => {
-			this.agentServer?.once("error", rejectListen);
-			this.agentServer?.listen(this.options.paths.socket, () => resolveListen());
-		});
-		await chmod(this.options.paths.socket, 0o600);
 
 		this.browserWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 		this.httpServer = createServer((req, res) => {
@@ -327,7 +343,7 @@ export class Hub {
 			const token = parseCookies(req.headers.cookie)[COOKIE_NAME];
 			const user = this.authenticate(req);
 			const url = new URL(req.url ?? "/", "http://hub");
-			if (url.pathname !== "/ws" || !token || !user || !this.originOk(req, true)) {
+			if (this.stopped || url.pathname !== "/ws" || !token || !user || !this.originOk(req, true)) {
 				socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
 				socket.destroy();
 				return;
@@ -345,6 +361,7 @@ export class Hub {
 		this.registryTimer.unref();
 		this.pruneTimer = setInterval(() => void this.pruneExpired(), PRUNE_INTERVAL_MS);
 		this.pruneTimer.unref();
+		this.scheduleEphemeralExpiry();
 	}
 
 	/**
@@ -374,6 +391,8 @@ export class Hub {
 			this.stats.setViewers(this.browsers.size);
 			this.broadcastStats();
 		}
+		for (const key of this.live.keys()) this.rememberEphemeral(key);
+		this.scheduleEphemeralExpiry();
 		// Someone whose access to the open agent was withdrawn stops receiving it at once; the agent list follows.
 		this.closeViewsWithoutAccess();
 		this.scheduleAgents();
@@ -398,8 +417,11 @@ export class Hub {
 	async pruneStaleAgents(now = Date.now()): Promise<string[]> {
 		const pruned: string[] = [];
 		for (const key of this.store.allAgentKeys()) {
-			if (this.registry.has(key) || this.live.has(key)) continue;
+			if (this.stopped || (this.options.registry && !this.registryHealthy)) break;
+			if (this.registry.has(key) || this.live.has(key) || this.store.knownAgents()[key]?.ephemeral) continue;
 			const last = await this.store.lastActivity(key);
+			if (this.stopped || (this.options.registry && !this.registryHealthy)) break;
+			if (this.registry.has(key) || this.live.has(key) || this.store.knownAgents()[key]?.ephemeral) continue;
 			if (last === undefined || now - last < STALE_AGENT_TTL_MS) continue;
 			await this.store.pruneAgent(key);
 			pruned.push(key);
@@ -410,7 +432,52 @@ export class Hub {
 
 	async pruneExpired(now = Date.now()): Promise<void> {
 		this.pruneCleared(now);
+		await this.pruneEphemeralAgents(now);
 		await this.pruneStaleAgents(now).catch((error) => console.error("[pi-team-console] pruning failed:", error));
+	}
+
+	/** One sweep at a time. A bridge reconnect waits for a purge already in progress for its key. */
+	pruneEphemeralAgents(now = Date.now()): Promise<string[]> {
+		this.ephemeralPrune ??= this.sweepEphemeral(now).finally(() => { this.ephemeralPrune = undefined; });
+		return this.ephemeralPrune;
+	}
+
+	private async sweepEphemeral(now: number): Promise<string[]> {
+		await this.syncRegistry();
+		const expired = (key: string): boolean => {
+			const known = this.store.knownAgents()[key];
+			return !this.stopped && (!this.options.registry || this.registryHealthy) && known?.ephemeral === true &&
+				!this.registry.has(key) && !this.archivedKeys.has(key) && !this.live.has(key) && !this.store.hasPin(key) &&
+				![...this.pendingHellos.values()].includes(key) &&
+				known.disconnectedAt !== undefined && now - known.disconnectedAt >= this.ephemeralRetentionMs();
+		};
+		const pruned: string[] = [];
+		for (const key of Object.keys(this.store.knownAgents())) {
+			if (!isValidAgentKey(key) || !expired(key)) continue;
+			// Drain in-flight writes before committing the purge. A hello received
+			// while draining cancels it; a hello after commit waits for a clean slate.
+			const bridgeWork = [...this.bridgeKeys.entries()].filter(([, session]) => session === key).map(([ws]) => this.bridgeTails.get(ws));
+			const pending = [this.closingBridges.get(key), ...bridgeWork, ...this.browserWork];
+			const operation = (async () => {
+				await Promise.all(pending);
+				if (pending.some(Boolean)) await this.syncRegistry();
+				if (!expired(key)) return;
+				// Commit point: a later registration can re-admit this key, but
+				// cannot revive already-expired data once deletion is underway.
+				await this.store.pruneAgent(key);
+				pruned.push(key);
+			})();
+			this.purging.set(key, operation);
+			try {
+				await operation;
+			} catch (error) {
+				console.error("[pi-team-console] ephemeral pruning failed:", error);
+			} finally {
+				this.purging.delete(key);
+			}
+		}
+		if (pruned.length) this.scheduleAgents();
+		return pruned;
 	}
 
 	/** Resolves once messages already received from bridges have been handled. */
@@ -420,19 +487,21 @@ export class Hub {
 
 	async stop(): Promise<void> {
 		this.stopped = true;
-		for (const timer of [this.heartbeat, this.registryTimer, this.agentsTimer, this.pruneTimer]) if (timer) clearTimeout(timer);
+		for (const timer of [this.heartbeat, this.registryTimer, this.agentsTimer, this.pruneTimer, this.ephemeralTimer]) if (timer) clearTimeout(timer);
 		this.stats.stop();
-		for (const browser of this.browsers) browser.ws.terminate();
-		for (const agent of this.live.values()) agent.ws.terminate();
-		this.browserWss?.close();
-		this.agentWss?.close();
-		await Promise.all([
-			new Promise<void>((done) => (this.httpServer ? this.httpServer.close(() => done()) : done())),
-			new Promise<void>((done) => (this.agentServer ? this.agentServer.close(() => done()) : done())),
-		]);
+		const httpClosed = new Promise<void>((done) => (this.httpServer ? this.httpServer.close(() => done()) : done()));
 		this.httpServer?.closeAllConnections();
-		await rm(this.options.paths.socket, { force: true });
+		const closeClients = async (server: WebSocketServer | undefined): Promise<void> => {
+			if (!server) return;
+			for (const ws of server.clients) ws.terminate();
+			await new Promise<void>((done) => server.close(() => done()));
+		};
+		await Promise.all([httpClosed, closeClients(this.browserWss), closeClients(this.agentWss)]);
+		await this.ephemeralPrune;
+		await Promise.all([...this.closingBridges.values(), ...this.bridgeTails.values(), ...this.browserWork]);
 		await this.store.flush();
+		// Keep the listening socket reserved until durable writes have finished.
+		await new Promise<void>((done) => (this.agentServer ? this.agentServer.close(() => done()) : done()));
 	}
 
 	/** Removes a stale socket file, but refuses to start when another hub is listening on it. */
@@ -475,23 +544,43 @@ export class Hub {
 		try {
 			agents = await this.options.registry();
 		} catch (error) {
+			this.registryHealthy = false;
+			this.closeViewsWithoutAccess();
+			if (notify) this.scheduleAgents();
 			console.error("[pi-team-console] registry read failed:", error);
 			return;
 		}
+		const recovered = !this.registryHealthy;
+		this.registryHealthy = true;
 		const signature = JSON.stringify(agents);
-		if (signature === this.registrySignature) return;
+		if (signature === this.registrySignature && !recovered) return;
 		this.registrySignature = signature;
-		this.registry = new Map(agents.map((agent) => [agent.sessionId, agent]));
+		this.registry = new Map(agents.filter((agent) => agent.status !== "deleted").map((agent) => [agent.sessionId, agent]));
+		this.archivedKeys = new Set(agents.filter((agent) => agent.status === "deleted").map((agent) => agent.sessionId));
 		for (const agent of agents) {
-			if (isValidAgentKey(agent.sessionId)) {
+			if (!isValidAgentKey(agent.sessionId)) continue;
+			const remember = () => {
+				if (agent.status === "deleted") {
+					// Do not recreate pruned history metadata from the archive. But if we
+					// remember this session as ephemeral, preserve its registered identity.
+					if (this.registry.has(agent.sessionId) || !this.archivedKeys.has(agent.sessionId) ||
+						!this.store.knownAgents()[agent.sessionId]?.ephemeral) return;
+				} else if (this.registry.get(agent.sessionId) !== agent) return;
 				this.store.rememberAgent(agent.sessionId, {
 					name: agent.name,
 					cwd: agent.cwd,
 					registryId: agent.registryId,
 					teams: agent.teams,
+					ephemeral: undefined,
+					disconnectedAt: undefined,
 				});
-			}
+			};
+			const pending = this.purging.get(agent.sessionId);
+			if (pending) void pending.then(remember, remember);
+			else remember();
 		}
+		for (const key of this.live.keys()) this.rememberEphemeral(key);
+		this.scheduleEphemeralExpiry();
 		// A team change can withdraw access just as a config change can.
 		this.closeViewsWithoutAccess();
 		if (notify) this.scheduleAgents();
@@ -566,11 +655,12 @@ export class Hub {
 			const viewer = this.authenticate(req);
 			if (!viewer) return this.json(res, 401, { error: "Not signed in" });
 			const image = await this.store.readImage(path.slice("/api/image/".length));
+			if (this.authenticate(req)?.id !== viewer.id) return this.json(res, 401, { error: "Not signed in" });
 			if (!image || (image.agentKey && !this.canSee(viewer.id, image.agentKey))) return this.json(res, 404, { error: "Not found" });
 			res.writeHead(200, {
 				"Content-Type": image.mediaType,
 				"Content-Length": image.bytes.length,
-				"Cache-Control": "private, max-age=31536000, immutable",
+				"Cache-Control": "private, no-store",
 				...SECURITY_HEADERS,
 				"Content-Security-Policy": "default-src 'none'; sandbox",
 			});
@@ -632,7 +722,7 @@ export class Hub {
 			silent: this.options.config.push.silent,
 		});
 		for (const id of targets) {
-			if (push.count(id) === 0) continue;
+			if (!this.canSee(id, key) || push.count(id) === 0) continue;
 			const category: PushCategory = this.store.isMuted(id, key) ? `${label}Muted` : label;
 			if (!push.prefs(id)[category]) continue;
 			await push.notify(id, payload, this.options.config.push.subject);
@@ -725,9 +815,63 @@ export class Hub {
 		return { registryId: known.registryId, teams: known.teams ?? [] };
 	}
 
+	private get ephemeralPolicy() {
+		return this.options.config.access.ephemeral ?? DEFAULT_EPHEMERAL;
+	}
+
+	private ephemeralRetentionMs(): number {
+		return this.ephemeralPolicy.retentionHours * 3_600_000;
+	}
+
+	private rememberEphemeral(key: string): void {
+		const live = this.live.get(key);
+		const known = this.store.knownAgents()[key];
+		if (!this.ephemeralPolicy.enabled || (this.options.registry && !this.registryHealthy) || this.registry.has(key) ||
+			this.archivedKeys.has(key) || !live?.ephemeral || (known && !known.ephemeral) || this.purging.has(key)) return;
+		this.store.rememberAgent(key, { name: basename(live.cwd).slice(0, 120) || "Pi session", ephemeral: true, disconnectedAt: undefined });
+	}
+
+	private ephemeralVisible(userId: string, key: string): boolean {
+		if (!this.ephemeralPolicy.enabled || this.archivedKeys.has(key) || (this.options.registry && !this.registryHealthy)) return false;
+		const known = this.store.knownAgents()[key];
+		if (!known?.ephemeral) return false;
+		const live = this.live.get(key);
+		if (live) return live.ephemeral === true;
+		if (this.store.isPinned(userId, key)) return true;
+		if (known.disconnectedAt === undefined) return false;
+		const elapsed = Date.now() - known.disconnectedAt;
+		return elapsed < this.ephemeralPolicy.graceSeconds * 1000 ||
+			(elapsed < this.ephemeralRetentionMs() && this.store.flagSummary(key, userId).flags > 0);
+	}
+
+	private scheduleEphemeralExpiry(): void {
+		if (this.ephemeralTimer) clearTimeout(this.ephemeralTimer);
+		this.ephemeralTimer = undefined;
+		if (this.stopped || !this.ephemeralPolicy.enabled) return;
+		const now = Date.now();
+		let next = Infinity;
+		for (const [key, agent] of Object.entries(this.store.knownAgents())) {
+			if (!agent.ephemeral || agent.disconnectedAt === undefined || this.live.has(key)) continue;
+			for (const duration of [this.ephemeralPolicy.graceSeconds * 1000, this.ephemeralRetentionMs()]) {
+				const deadline = agent.disconnectedAt + duration;
+				if (deadline > now && deadline < next) next = deadline;
+			}
+		}
+		if (!Number.isFinite(next)) return;
+		this.ephemeralTimer = setTimeout(() => {
+			this.scheduleEphemeralExpiry();
+			this.scheduleAgents();
+			void this.pruneEphemeralAgents().catch((error) => console.error("[pi-team-console] ephemeral pruning failed:", error));
+		}, Math.min(next - now, 2_147_483_647));
+		this.ephemeralTimer.unref();
+	}
+
 	/** The user's level on the agent: none means it does not exist for them. */
 	private levelOf(userId: string, key: string): Level {
-		return levelFor(this.options.config.access, userId, this.agentRef(key), Object.keys(this.options.config.users).length);
+		if (!Object.hasOwn(this.options.config.users, userId) || this.purging.has(key)) return "none";
+		const agent = this.agentRef(key);
+		if (!agent && !this.ephemeralVisible(userId, key)) return "none";
+		return levelFor(this.options.config.access, userId, agent, Object.keys(this.options.config.users).length);
 	}
 
 	private canSee(userId: string, key: string): boolean {
@@ -744,16 +888,18 @@ export class Hub {
 	}
 
 	private agentKeysFor(user: string): string[] {
-		// Only registered agents are listed; a connected session that is not in the registry stays hidden.
 		const keys = new Set<string>(this.registry.keys());
-		for (const key of Object.keys(this.store.knownAgents())) if (this.store.isPinned(user, key)) keys.add(key);
+		for (const [key, known] of Object.entries(this.store.knownAgents())) {
+			if (known.ephemeral || this.store.isPinned(user, key)) keys.add(key);
+		}
 		return [...keys].filter(isValidAgentKey).filter((key) => this.canSee(user, key));
 	}
 
 	private async summary(user: string, key: string): Promise<AgentSummary> {
 		const reg = this.registry.get(key);
 		const known = this.store.knownAgents()[key];
-		const live = reg ? this.live.get(key) : undefined;
+		const ephemeral = !reg && known?.ephemeral === true;
+		const live = reg || ephemeral ? this.live.get(key) : undefined;
 		const cwd = live?.cwd ?? reg?.cwd ?? known?.cwd;
 		const name = reg?.name ?? known?.name ?? (cwd ? basename(cwd) : key.slice(0, 8));
 		const state: AgentState = live ? (live.status.busy ? "busy" : (live.status.subagents ?? 0) > 0 ? "waiting" : "idle") : "offline";
@@ -768,7 +914,7 @@ export class Hub {
 			access: this.canChat(user, key) ? "chat" : "view",
 			...(alias ? { alias } : {}),
 			teams: reg?.teams ?? known?.teams ?? [],
-			...(cwd ? { cwd } : {}),
+			...(ephemeral ? { ephemeral: true } : cwd ? { cwd } : {}),
 			...(reg ? { registryId: reg.registryId } : known?.registryId ? { registryId: known.registryId } : {}),
 			state,
 			connected: Boolean(live),
@@ -806,7 +952,13 @@ export class Hub {
 
 	private async agentsMessage(user: string): Promise<HubToBrowser> {
 		const keys = this.agentKeysFor(user);
-		const agents = await Promise.all(keys.map((key) => this.summary(user, key)));
+		const agents = (await Promise.all(keys.map((key) => this.summary(user, key)))).filter((agent) => this.canSee(user, agent.key));
+		const names = new Map<string, number>();
+		for (const agent of agents) if (agent.ephemeral) names.set(agent.name, (names.get(agent.name) ?? 0) + 1);
+		for (const agent of agents) {
+			if (agent.ephemeral && (names.get(agent.name) ?? 0) > 1) agent.name += ` · ${agent.key.slice(-8)}`;
+			agent.access = this.canChat(user, agent.key) ? "chat" : "view";
+		}
 		const teams = [...new Set(agents.flatMap((agent) => agent.teams))].sort((a, b) => a.localeCompare(b));
 		return { type: "agents", agents, teams };
 	}
@@ -819,6 +971,7 @@ export class Hub {
 		if (this.agentsTimer || this.stopped) return;
 		this.agentsTimer = setTimeout(() => {
 			this.agentsTimer = undefined;
+			this.closeViewsWithoutAccess();
 			void this.broadcastAgents();
 		}, 100);
 	}
@@ -940,14 +1093,29 @@ export class Hub {
 		});
 		ws.on("close", () => {
 			this.closeModelRequests(ws);
-			this.bridgeTails.delete(ws);
-			if (!key) return;
-			const agent = this.live.get(key);
-			if (agent && agent.ws === ws) {
-				this.live.delete(key);
-				void this.endRunningTools(key);
-				this.scheduleAgents();
+			const pending = this.bridgeTails.get(ws) ?? Promise.resolve();
+			const closedKey = key;
+			if (closedKey) {
+				const owned = this.live.get(closedKey)?.ws === ws;
+				const recorded = owned && this.activeAgent(closedKey) !== undefined;
+				if (owned) {
+					this.live.delete(closedKey);
+					this.store.setDisconnected(closedKey, Date.now());
+					this.scheduleEphemeralExpiry();
+					this.scheduleAgents();
+				}
+				const closed = Promise.all([this.closingBridges.get(closedKey), pending]).then(async () => {
+					if (recorded && !this.live.has(closedKey)) await this.endRunningTools(closedKey);
+				}).catch((error) => console.error("[pi-team-console] close handling failed:", error));
+				this.closingBridges.set(closedKey, closed);
+				void closed.then(() => {
+					if (this.closingBridges.get(closedKey) === closed) this.closingBridges.delete(closedKey);
+				});
 			}
+			void pending.then(() => {
+				this.bridgeTails.delete(ws);
+				this.bridgeKeys.delete(ws);
+			});
 		});
 		ws.on("error", () => undefined);
 	}
@@ -955,27 +1123,35 @@ export class Hub {
 	private async onBridgeMessage(ws: WebSocket, key: string | undefined, message: BridgeToHub): Promise<string | undefined> {
 		if (!isRecord(message) || typeof message.type !== "string") return undefined;
 		if (message.type === "hello") {
-			if (!isValidAgentKey(message.sessionId) || typeof message.cwd !== "string") {
+			if (key || !isValidAgentKey(message.sessionId) || typeof message.cwd !== "string") {
 				this.send(ws, { type: "error", message: "invalid hello" });
 				ws.close();
 				return undefined;
 			}
+			// Resolve registrations before the session can be classified as ephemeral.
+			this.pendingHellos.set(ws, message.sessionId);
+			try {
+				await this.purging.get(message.sessionId)?.catch(() => undefined);
+				if (!this.registry.has(message.sessionId)) await this.syncRegistry();
+			} finally {
+				this.pendingHellos.delete(ws);
+			}
+			if (this.stopped || ws.readyState !== WebSocket.OPEN) return undefined;
 			const previous = this.live.get(message.sessionId);
 			if (previous && previous.ws !== ws) previous.ws.close(4001, "replaced");
 			const now = new Date().toISOString();
 			const status = isRecord(message.status) ? (message.status as AgentStatus) : {};
+			this.bridgeKeys.set(ws, message.sessionId);
 			this.live.set(message.sessionId, {
 				ws,
 				status,
 				cwd: message.cwd,
 				pid: typeof message.pid === "number" ? message.pid : 0,
 				connectedAt: now,
+				...(message.ephemeral === true ? { ephemeral: true } : {}),
 				...(status.busy ? {} : { idleSince: now }),
 				alive: true,
 			});
-			// A session that is not in the team registry is held but not shown or recorded; check
-			// the registry now, because registration happens right at session start.
-			if (!this.registry.has(message.sessionId)) await this.syncRegistry();
 			const reg = this.registry.get(message.sessionId);
 			if (reg) {
 				this.store.rememberAgent(message.sessionId, {
@@ -983,8 +1159,11 @@ export class Hub {
 					cwd: message.cwd,
 					registryId: reg.registryId,
 					teams: reg.teams,
+					ephemeral: undefined,
+					disconnectedAt: undefined,
 				});
-			}
+			} else this.rememberEphemeral(message.sessionId);
+			this.scheduleEphemeralExpiry();
 			this.send(ws, { type: "welcome", protocol: PROTOCOL_VERSION });
 			this.scheduleAgents();
 			return message.sessionId;
@@ -1002,7 +1181,7 @@ export class Hub {
 				if (wasBusy && !busy) {
 					agent.idleSince = new Date().toISOString();
 					// Anything still marked running will never report back.
-					void this.endRunningTools(key);
+					if (this.activeAgent(key)) await this.endRunningTools(key);
 				}
 				else if (!wasBusy && busy) delete agent.idleSince;
 				if (!busy) agent.status.activity = null;
@@ -1047,6 +1226,7 @@ export class Hub {
 				return undefined;
 			}
 			case "toolModels": {
+				if (!(await this.recordable(key))) return undefined;
 				if (typeof message.toolCallId !== "string" || !Array.isArray(message.models)) return undefined;
 				const models = new Set<string>();
 				for (const entry of message.models.slice(0, MAX_SUBAGENT_MODELS)) {
@@ -1057,6 +1237,7 @@ export class Hub {
 				return undefined;
 			}
 			case "toolEnd": {
+				if (!(await this.recordable(key))) return undefined;
 				if (typeof message.toolCallId !== "string") return undefined;
 				const duration = typeof message.durationMs === "number" && Number.isFinite(message.durationMs) && message.durationMs >= 0 ? Math.round(Math.min(message.durationMs, 86_400_000)) : undefined;
 				const state = message.isError === true ? "error" : "ok";
@@ -1071,7 +1252,7 @@ export class Hub {
 			}
 			case "listUsers": {
 				if (typeof message.requestId !== "string") return undefined;
-				const users = Object.entries(this.options.config.users)
+				const users = (!(await this.recordable(key)) ? [] : Object.entries(this.options.config.users))
 					.filter(([id]) => this.canSee(id, key))
 					.map(([id, entry]) => ({ id, displayName: entry.displayName }));
 				this.send(ws, { type: "usersResult", requestId: message.requestId, users });
@@ -1178,10 +1359,19 @@ export class Hub {
 		return { ids: [...ids] };
 	}
 
-	/** Content is stored only for registered agents; an unregistered session may have just registered. */
+	/** Live team or ephemeral session, never an archived registration with an unrecognized bridge. */
+	private activeAgent(key: string): LiveAgent | undefined {
+		const live = this.live.get(key);
+		return this.registry.has(key) || (live?.ephemeral && this.store.knownAgents()[key]?.ephemeral) ? live : undefined;
+	}
+
+	/** Content is stored for registered agents and explicitly advertised TUI/RPC sessions. */
 	private async recordable(key: string): Promise<boolean> {
-		if (!this.registry.has(key)) await this.syncRegistry();
-		return this.registry.has(key);
+		if (this.registry.has(key)) return true;
+		if (!this.store.knownAgents()[key]?.ephemeral) await this.syncRegistry();
+		if (this.registry.has(key)) return true;
+		return !this.purging.has(key) && this.ephemeralPolicy.enabled && (!this.options.registry || this.registryHealthy) &&
+			this.live.get(key)?.ephemeral === true && this.store.knownAgents()[key]?.ephemeral === true;
 	}
 
 	private sanitizeAuthor(author: unknown): MessageAuthor | undefined {
@@ -1198,9 +1388,9 @@ export class Hub {
 		const type = message.type === "modelCatalog" ? "modelCatalogResult" : "modelApplyResult";
 		const fail = (error: string): void => this.send(browser.ws, { type, agentKey, requestId, ok: false, error });
 		const user = browser.user.id;
-		if (!Object.hasOwn(this.options.config.users, user) || !this.canSee(user, agentKey) || !this.registry.has(agentKey)) return fail("Unknown agent");
+		if (!Object.hasOwn(this.options.config.users, user) || !this.canSee(user, agentKey)) return fail("Unknown agent");
 		if (!this.canChat(user, agentKey)) return fail("This agent is read-only for you.");
-		const agent = this.live.get(agentKey);
+		const agent = this.activeAgent(agentKey);
 		if (!agent || agent.ws.readyState !== WebSocket.OPEN) return fail("This agent is not connected.");
 		if (agent.status.modelPicker !== true) return fail("Reload this agent to use the model picker.");
 		if (message.type === "modelApply" && agent.status.busy) return fail("The agent is busy. Wait until it is idle to apply.");
@@ -1240,7 +1430,7 @@ export class Hub {
 		const user = browser.user.id;
 		const base = { agentKey, requestId };
 		const fail = (error: string): void => this.send(browser.ws, { ...base, type: reply.type, ok: false, error });
-		if (!Object.hasOwn(this.options.config.users, user) || !this.canChat(user, key) || !this.registry.has(key)) return fail("Access to this agent changed.");
+		if (!this.canChat(user, key) || this.activeAgent(key)?.ws !== ws) return fail("Access to this agent changed.");
 		if (reply.ok !== true) return fail(typeof reply.error === "string" ? scrubSecrets(reply.error.slice(0, 200)) : "Model request failed.");
 		const current = parseModelPreset(reply.current);
 		if (reply.type === "modelApplyResult") {
@@ -1286,10 +1476,12 @@ export class Hub {
 			} catch {
 				return;
 			}
-			this.onBrowserMessage(browser, message).catch((error) => {
+			const work = this.onBrowserMessage(browser, message).catch((error) => {
 				console.error("[pi-team-console] browser message failed:", error);
 				this.send(ws, { type: "error", message: "Request failed" });
 			});
+			this.browserWork.add(work);
+			void work.then(() => this.browserWork.delete(work));
 		});
 		ws.on("close", () => {
 			this.closeModelRequests(ws);
@@ -1338,6 +1530,7 @@ export class Hub {
 				if (!key || !this.canSee(user.id, key)) return fail("Unknown agent");
 				browser.openKey = key;
 				const { messages, hasMore } = await this.store.tail(key, HISTORY_PAGE);
+				if (!this.browserAuthenticated(browser) || browser.openKey !== key || !this.canSee(user.id, key)) return;
 				this.send(browser.ws, { type: "history", agentKey: key, messages, marks: this.store.marksFor(key, user.id), hasMore });
 				return;
 			}
@@ -1345,6 +1538,7 @@ export class Hub {
 				const key = keyOf(message.agentKey);
 				if (!key || !this.canSee(user.id, key) || typeof message.beforeSeq !== "number") return;
 				const { messages, hasMore } = await this.store.older(key, message.beforeSeq, OLDER_PAGE);
+				if (!this.browserAuthenticated(browser) || !this.canSee(user.id, key)) return;
 				this.send(browser.ws, { type: "history", agentKey: key, messages, marks: this.store.marksFor(key, user.id), hasMore, older: true });
 				return;
 			}
@@ -1352,6 +1546,7 @@ export class Hub {
 				const key = keyOf(message.agentKey);
 				if (!key || !this.canSee(user.id, key) || typeof message.afterSeq !== "number") return;
 				const { messages, hasNewer } = await this.store.newer(key, message.afterSeq, OLDER_PAGE);
+				if (!this.browserAuthenticated(browser) || !this.canSee(user.id, key)) return;
 				this.send(browser.ws, { type: "history", agentKey: key, messages, marks: this.store.marksFor(key, user.id), hasMore: false, hasNewer, newer: true });
 				return;
 			}
@@ -1359,6 +1554,7 @@ export class Hub {
 				const key = keyOf(message.agentKey);
 				if (!key || !this.canSee(user.id, key) || typeof message.messageId !== "string") return;
 				const window = await this.store.around(key, message.messageId);
+				if (!this.browserAuthenticated(browser) || !this.canSee(user.id, key)) return;
 				if (!window) return fail("That message is no longer in the history.");
 				this.send(browser.ws, { type: "history", agentKey: key, messages: window.messages, marks: this.store.marksFor(key, user.id), hasMore: window.hasMore, hasNewer: window.hasNewer, around: message.messageId });
 				return;
@@ -1370,13 +1566,13 @@ export class Hub {
 				if (!this.canSee(user.id, key)) return fail("Unknown agent");
 				if (!this.canChat(user.id, key)) return fail("You can view this agent but not message it.");
 				if (text.length > MAX_TEXT_CHARS) return fail(`Message too long (max ${MAX_TEXT_CHARS} characters)`);
-				if (!this.registry.has(key)) return fail("Unknown agent");
-				const live = this.live.get(key);
+				const live = this.activeAgent(key);
 				if (!live) return fail("This agent is not connected to the web UI");
 
 				let replyTo: ChatMessage["replyTo"];
 				if (typeof message.replyToMessageId === "string") {
 					const target = await this.store.getMessage(key, message.replyToMessageId);
+					if (!this.browserAuthenticated(browser) || !this.canChat(user.id, key) || this.activeAgent(key) !== live) return;
 					if (target) {
 						const mark = this.store.marksFor(key, user.id).find((m) => m.messageId === target.id && m.state === "set" && m.kind !== "bookmark");
 						replyTo = { messageId: target.id, title: mark?.title ? excerpt(mark.title) : replyExcerpt(target.text) };
@@ -1384,8 +1580,10 @@ export class Hub {
 						if (!message.keepMark && this.store.answerFlags(key, target.id, user.id).length > 0) this.broadcastMarks(key);
 					}
 				}
+				if (!this.browserAuthenticated(browser) || !this.canChat(user.id, key) || this.activeAgent(key) !== live) return;
 				const author: MessageAuthor = { id: user.id, name: user.displayName, origin: "web" };
 				const stored = await this.appendAndBroadcast(key, { role: "user", text, author, ...(replyTo ? { replyTo } : {}) });
+				if (!this.browserAuthenticated(browser) || !this.canChat(user.id, key) || this.activeAgent(key) !== live) return;
 				this.send(live.ws, {
 					type: "prompt",
 					messageId: stored.id,
@@ -1404,6 +1602,7 @@ export class Hub {
 				if (message.kind === "highlight" && !this.canChat(user.id, key)) return fail("You can view this agent but not change what is shared on it.");
 				if (message.on) {
 					const target = await this.store.getMessage(key, message.messageId);
+					if (!this.browserAuthenticated(browser) || !this.canSee(user.id, key) || (message.kind === "highlight" && !this.canChat(user.id, key))) return;
 					if (!target) return fail("Message not found");
 					const flat = previewOf(target.text);
 					this.store.addMark({

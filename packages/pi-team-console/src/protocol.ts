@@ -266,6 +266,8 @@ export interface AgentSummary {
 	registryId?: string;
 	/** What this user may do with the agent: read it (view) or also talk to it (chat). Agents they may not see are never listed. */
 	access: "view" | "chat";
+	/** An unregistered interactive session, not a remembered team agent. */
+	ephemeral?: true;
 	state: AgentState;
 	/** True while the bridge is connected, i.e. the chat can reach the agent. */
 	connected: boolean;
@@ -329,6 +331,8 @@ export type BridgeToHub =
 			cwd: string;
 			pid: number;
 			status?: AgentStatus;
+			/** This root TUI/RPC session may be shown even before registering. */
+			ephemeral?: true;
 	  }
 	| { type: "status"; status: AgentStatus }
 	| { type: "message"; role: "user" | "assistant" | "note"; text: string; author?: MessageAuthor; body?: string }

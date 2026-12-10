@@ -277,7 +277,7 @@ export async function saveConfig(path: string, config: ConsoleConfig): Promise<v
 	const temp = `${path}.${process.pid}.tmp`;
 	// An empty access section is the default; leave it out of the file.
 	const { access, ...rest } = config;
-	const written = isEmptyAccess(access) ? rest : config;
+	const written = isEmptyAccess(access) && !access.ephemeral ? rest : config;
 	await writeFile(temp, `${JSON.stringify(written, null, 2)}\n`, { mode: 0o600 });
 	await chmod(temp, 0o600);
 	await rename(temp, path);

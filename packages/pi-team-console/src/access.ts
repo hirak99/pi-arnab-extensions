@@ -21,9 +21,18 @@ export interface UserGrants extends ClassGrants {
 	agent?: Record<string, Level>;
 }
 
+export interface EphemeralPolicy {
+	enabled: boolean;
+	graceSeconds: number;
+	retentionHours: number;
+}
+
+export const DEFAULT_EPHEMERAL: EphemeralPolicy = { enabled: true, graceSeconds: 30, retentionHours: 24 };
+
 export interface AccessConfig {
 	default: ClassGrants;
 	users: Record<string, UserGrants>;
+	ephemeral?: EphemeralPolicy;
 }
 
 export const DEFAULT_ACCESS: AccessConfig = { default: {}, users: {} };
@@ -106,7 +115,7 @@ function table(where: string, raw: unknown, keyOk: (key: string) => string | und
 export function parseAccess(raw: unknown, userIds: readonly string[]): AccessConfig {
 	if (raw === undefined) return { default: {}, users: {} };
 	if (!isRecord(raw)) throw new AccessError("access must be an object");
-	onlyKeys("access", raw, ["default", "users"]);
+	onlyKeys("access", raw, ["default", "users", "ephemeral"]);
 	let defaults: ClassGrants = {};
 	if (raw.default !== undefined) {
 		if (!isRecord(raw.default)) throw new AccessError("access.default must be an object");
@@ -131,5 +140,19 @@ export function parseAccess(raw: unknown, userIds: readonly string[]): AccessCon
 			users[id] = grants;
 		}
 	}
-	return { default: defaults, users };
+	return { default: defaults, users, ...(raw.ephemeral !== undefined ? { ephemeral: parseEphemeral(raw.ephemeral) } : {}) };
+}
+
+function parseEphemeral(raw: unknown): EphemeralPolicy {
+	if (!isRecord(raw)) throw new AccessError("access.ephemeral must be an object");
+	onlyKeys("access.ephemeral", raw, ["enabled", "graceSeconds", "retentionHours"]);
+	const { enabled = DEFAULT_EPHEMERAL.enabled, graceSeconds = DEFAULT_EPHEMERAL.graceSeconds, retentionHours = DEFAULT_EPHEMERAL.retentionHours } = raw;
+	if (typeof enabled !== "boolean") throw new AccessError("access.ephemeral.enabled must be boolean");
+	if (typeof graceSeconds !== "number" || !Number.isInteger(graceSeconds) || graceSeconds < 0 || graceSeconds > 3600) {
+		throw new AccessError("access.ephemeral.graceSeconds must be an integer from 0 to 3600");
+	}
+	if (typeof retentionHours !== "number" || !Number.isInteger(retentionHours) || retentionHours < 1 || retentionHours > 720) {
+		throw new AccessError("access.ephemeral.retentionHours must be an integer from 1 to 720");
+	}
+	return { enabled, graceSeconds, retentionHours };
 }
