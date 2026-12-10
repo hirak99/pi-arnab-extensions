@@ -103,7 +103,8 @@ export async function launchSession({ paths, settings, profile, key, authorized 
 	// Ensure a Pi launcher with an env shebang can use the same Node as
 	// the hub, including when a user service uses an absolute ExecStart.
 	env.PATH = [...new Set([dirname(process.execPath), ...servicePath].filter(safeTmuxPath))].join(delimiter);
-	const paneEnv = [`PATH=${env.PATH}`, `PI_TEAM_CONSOLE_DIR=${paths.dir}`, "PI_TEAM_CONSOLE=on", "PI_TEAM_AGENT="];
+	const paneEnv = [`PATH=${env.PATH}`, `PI_TEAM_CONSOLE_DIR=${paths.dir}`, "PI_TEAM_CONSOLE=on", "PI_TEAM_AGENT=",
+		`PI_TEAM_CONSOLE_SCRATCH_ID=${fixedCwd === undefined ? key : ""}`];
 	for (const name of ["PI_CODING_AGENT_DIR", "PI_TEAM_DIR", "PI_OFFLINE"] as const) {
 		const value = env[name] ?? "";
 		if (/[\x00-\x1f\x7f;#]/.test(value)) throw new SessionLaunchError("The session launcher environment is invalid.");

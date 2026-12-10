@@ -42,7 +42,7 @@ import { scrubSecrets } from "./scrub.ts";
 import { PushInputError, PushService } from "./push.ts";
 import type { PushCategory } from "./push.ts";
 import type { PushSender } from "./push.ts";
-import { HubStore, STALE_AGENT_TTL_MS, cardPreviewOf, isValidAgentKey, previewOf, replyExcerpt } from "./store.ts";
+import { HubStore, STALE_AGENT_TTL_MS, cardPreviewOf, isValidAgentKey, previewOf, replyExcerpt, type KnownAgent } from "./store.ts";
 import type { RegistryAgent, RegistrySource } from "./registry.ts";
 import { launchSession, SessionLaunchError } from "./session-launcher.ts";
 
@@ -120,6 +120,7 @@ interface LiveAgent {
 	pid: number;
 	connectedAt: string;
 	ephemeral?: true;
+	scratch?: true;
 	idleSince?: string;
 	alive: boolean;
 }
@@ -845,9 +846,18 @@ export class Hub {
 		return this.ephemeralPolicy.retentionHours * 3_600_000;
 	}
 
+	private scratchLabel(key: string, known: Record<string, KnownAgent>): string {
+		const hex = key.replaceAll("-", "");
+		const reserved = new Set(Object.values(known).map((agent) => agent.scratchName));
+		let length = 7;
+		while (length < hex.length && reserved.has(`Scratch · ${hex.slice(0, length)}`)) length++;
+		return `Scratch · ${hex.slice(0, length)}`;
+	}
+
 	private rememberEphemeral(key: string): void {
 		const live = this.live.get(key);
-		const known = this.store.knownAgents()[key];
+		const agents = this.store.knownAgents();
+		const known = agents[key];
 		if (!live?.ephemeral || live.ws.readyState !== WebSocket.OPEN || (this.options.registry && !this.registryHealthy) ||
 			this.registry.has(key) || this.purging.has(key)) return;
 		const archived = this.archivedRegistrations.get(key);
@@ -856,8 +866,10 @@ export class Hub {
 		// Keep tracking already-ephemeral sessions and completed demotions even
 		// while hidden, so the team ACL cannot survive an archive.
 		if (!known?.ephemeral && !leavingTeam && (known || archived || !this.ephemeralPolicy.enabled)) return;
+		const scratchName = known?.scratchName ?? (live.scratch ? this.scratchLabel(key, agents) : undefined);
 		this.store.rememberAgent(key, {
-			name: basename(live.cwd).slice(0, 120) || "Pi session",
+			name: scratchName ?? (basename(live.cwd).slice(0, 120) || "Pi session"),
+			...(scratchName ? { scratchName } : {}),
 			cwd: undefined,
 			registryId: undefined,
 			teams: undefined,
@@ -949,7 +961,7 @@ export class Hub {
 			access: this.canChat(user, key) ? "chat" : "view",
 			...(alias ? { alias } : {}),
 			teams: reg?.teams ?? known?.teams ?? [],
-			...(ephemeral ? { ephemeral: true } : cwd ? { cwd } : {}),
+			...(ephemeral ? { ephemeral: true, ...(known?.scratchName ? { scratch: true } : {}) } : cwd ? { cwd } : {}),
 			...(reg ? { registryId: reg.registryId } : known?.registryId ? { registryId: known.registryId } : {}),
 			state,
 			connected: Boolean(live),
@@ -1187,6 +1199,8 @@ export class Hub {
 			if (previous && previous.ws !== ws) previous.ws.close(4001, "replaced");
 			const now = new Date().toISOString();
 			const status = isRecord(message.status) ? (message.status as AgentStatus) : {};
+			const scratch = message.ephemeral === true && message.scratch === true && basename(message.cwd) === message.sessionId &&
+				/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(message.sessionId);
 			this.bridgeKeys.set(ws, message.sessionId);
 			this.live.set(message.sessionId, {
 				ws,
@@ -1195,6 +1209,7 @@ export class Hub {
 				pid: typeof message.pid === "number" ? message.pid : 0,
 				connectedAt: now,
 				...(message.ephemeral === true ? { ephemeral: true } : {}),
+				...(scratch ? { scratch: true } : {}),
 				...(status.busy ? {} : { idleSince: now }),
 				alive: true,
 			});

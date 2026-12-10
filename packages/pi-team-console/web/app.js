@@ -49,7 +49,7 @@ function renderChatHeader() {
 			`<span class="pencil mutebtn${a.muted ? " on" : ""}" id="mutebtn" title="${a.muted ? "Unmute (unread dots are silenced)" : "Mute unread dots for this agent"}">🔕</span>`
 		: "No agent selected";
 	const original = $("chead-original");
-	original.hidden = !a;
+	original.hidden = !a || (a.scratch === true && displayName === a.name);
 	original.title = original.textContent = a?.name ?? "";
 	// The slim line shows state and open reviews when the other bars are folded away on phones.
 	$("chead-details").innerHTML = a

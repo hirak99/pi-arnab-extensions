@@ -270,6 +270,8 @@ export interface AgentSummary {
 	access: "view" | "chat";
 	/** An unregistered interactive session, not a remembered team agent. */
 	ephemeral?: true;
+	/** The hub launched this ephemeral session in a built-in Scratch workspace. */
+	scratch?: true;
 	canCloseSession?: true;
 	state: AgentState;
 	/** True while the bridge is connected, i.e. the chat can reach the agent. */
@@ -342,6 +344,8 @@ export type BridgeToHub =
 			status?: AgentStatus;
 			/** This root TUI/RPC session may be shown even before registering. */
 			ephemeral?: true;
+			/** This exact session was launched in a built-in Scratch workspace. */
+			scratch?: true;
 	  }
 	| { type: "status"; status: AgentStatus }
 	| { type: "message"; role: "user" | "assistant" | "note"; text: string; author?: MessageAuthor; body?: string }

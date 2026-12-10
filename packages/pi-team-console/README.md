@@ -447,9 +447,11 @@ to trusted users: Pi runs as the hub's OS account, and the usual ephemeral ACL
 applies to the new session, not just to the person who started it.
 
 **New session → Scratch** creates an empty, owner-only directory at
-`~/pi-scratch/<session-id>/` on the hub host. It is a working directory, **not a
-sandbox**. Neither closing the session nor console history cleanup deletes its
-files. No extra config is required. To put new workspaces elsewhere, add this
+`~/pi-scratch/<session-id>/` on the hub host. It shows up as `Scratch · a1b2c3d`
+using a short prefix that grows if needed to distinguish it from another Scratch
+session. The workspace and history still use the full session ID. It is a working
+directory, **not a sandbox**. Neither closing the session nor console history
+cleanup deletes its files. No extra config is required. To put new workspaces elsewhere, add this
 to your hub config and reload it:
 
 ```json

@@ -83,6 +83,43 @@ for (const override of [{ enabled: false }, { users: [] }]) {
 	});
 }
 
+test("Scratch labels use a short unique prefix without changing identity or renaming other sessions", async () => {
+	const first = "a1b2c3d0-1111-4222-8333-444444444444";
+	const second = "a1b2c3d1-1111-4222-8333-444444444444";
+	const custom = "a1b2c3d2-1111-4222-8333-444444444444";
+	const claimsWrongDirectory = "a1b2c3d3-1111-4222-8333-444444444444";
+	let fx = await fixture(undefined, { agents: [] }, { access });
+	try {
+		for (const key of [first, second]) await openBridge(fx, key, idle, { ...ephemeral, scratch: true, cwd: `/fixture/${key}` });
+		await openBridge(fx, custom, idle, { ...ephemeral, cwd: `/fixture/${custom}` });
+		await openBridge(fx, claimsWrongDirectory, idle, { ...ephemeral, scratch: true, cwd: "/fixture/custom" });
+		const browser = await openBrowser(fx, (await login(fx)).cookie!);
+		const initial = await browser.waitFor(agentsMsg);
+		assert.equal(agentOf(initial, first)?.name, "Scratch · a1b2c3d");
+		assert.equal(agentOf(initial, first)?.scratch, true);
+		assert.equal(agentOf(initial, second)?.name, "Scratch · a1b2c3d1");
+		assert.equal(agentOf(initial, second)?.key, second);
+		assert.equal(agentOf(initial, custom)?.name, custom);
+		assert.equal(agentOf(initial, custom)?.scratch, undefined);
+		assert.equal(agentOf(initial, claimsWrongDirectory)?.name, "custom");
+		assert.equal(agentOf(initial, claimsWrongDirectory)?.scratch, undefined);
+		await fx.hub.store.appendMessage(second, { role: "user", text: "fixture history" });
+		await fx.hub.stop();
+		fx = await fixture(fx.dir, fx.registry, { access });
+		// Reconnect in reverse order, including a bridge without the new bit.
+		await openBridge(fx, second, idle, { ...ephemeral, cwd: `/fixture/${second}` });
+		await openBridge(fx, first, idle, { ...ephemeral, scratch: true, cwd: `/fixture/${first}` });
+		const reconnected = await openBrowser(fx, (await login(fx)).cookie!);
+		const restored = await reconnected.waitFor(agentsMsg);
+		assert.equal(agentOf(restored, first)?.name, "Scratch · a1b2c3d");
+		assert.equal(agentOf(restored, second)?.name, "Scratch · a1b2c3d1");
+		assert.equal(agentOf(restored, second)?.scratch, true);
+		assert.equal((await fx.hub.store.tail(second)).messages[0]?.text, "fixture history");
+	} finally {
+		await fx.cleanup();
+	}
+});
+
 test("an explicit allowlist restricts starts to its users and fixed profiles ignore browser operands", async () => {
 	const began = latch();
 	const release = latch();

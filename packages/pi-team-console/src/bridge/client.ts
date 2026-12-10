@@ -17,6 +17,7 @@ export interface BridgeClientOptions {
 	/** Current full status; sent on every (re)connect so the hub never holds stale state. */
 	status: () => AgentStatus;
 	ephemeral?: true;
+	scratch?: true;
 	onPrompt: (prompt: PromptFromWeb) => void;
 	onModelRequest?: (request: ModelRequest) => void;
 	onSessionClose?: (requestId: string, expiresAt: number, current: () => boolean) => void;
@@ -132,7 +133,7 @@ export class BridgeClient {
 					cwd: this.options.cwd,
 					pid: process.pid,
 					status: this.options.status(),
-					...(this.options.ephemeral ? { ephemeral: true } : {}),
+					...(this.options.ephemeral ? { ephemeral: true, ...(this.options.scratch ? { scratch: true } : {}) } : {}),
 				} satisfies BridgeToHub),
 			);
 		});

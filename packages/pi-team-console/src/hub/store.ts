@@ -44,6 +44,8 @@ export interface KnownAgent {
 	teams?: string[] | undefined;
 	/** An eligible TUI/RPC session currently classified as unregistered. */
 	ephemeral?: true | undefined;
+	/** Reserved display label for a built-in Scratch session, including while registered. */
+	scratchName?: string;
 	disconnectedAt?: number | undefined;
 	lastSeen: string;
 }

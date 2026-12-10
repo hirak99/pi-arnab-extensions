@@ -525,12 +525,15 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		closingSession = false;
 		epoch++;
 		subscribeBus();
+		const interactive = ctx.mode === "tui" || ctx.mode === "rpc";
 		client = new BridgeClient({
 			socketPath: consolePaths(consoleDir()).socket,
 			sessionId,
 			cwd: ctx.cwd ?? process.cwd(),
 			status: currentStatus,
-			...(ctx.mode === "tui" || ctx.mode === "rpc" ? { ephemeral: true } : {}),
+			...(interactive ? { ephemeral: true } : {}),
+			// Child Pi processes can inherit the environment; only the launch ID qualifies.
+			...(interactive && process.env.PI_TEAM_CONSOLE_SCRATCH_ID === sessionId ? { scratch: true } : {}),
 			onPrompt: (prompt) => handlePrompt(prompt),
 			onModelRequest: (request) => void handleModelRequest(request),
 			onSessionClose: (requestId, expiresAt, current) => void handleSessionClose(requestId, expiresAt, current),

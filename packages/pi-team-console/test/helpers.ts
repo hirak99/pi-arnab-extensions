@@ -173,7 +173,7 @@ export async function openBridge(
 	fx: Fixture,
 	key = KEY,
 	status: Record<string, unknown> = { busy: false },
-	options: { ephemeral?: true; cwd?: string } = {},
+	options: { ephemeral?: true; scratch?: true; cwd?: string } = {},
 ): Promise<Client<HubToBridge>> {
 	const ws = new WebSocket(`ws+unix://${fx.hub.socketPath}:/agent`);
 	const client = new Client<HubToBridge>(ws);
