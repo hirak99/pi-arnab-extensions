@@ -273,6 +273,8 @@ export interface AgentSummary {
 	/** The hub launched this ephemeral session in a built-in Scratch workspace. */
 	scratch?: true;
 	canCloseSession?: true;
+	/** The viewer can open the connected Scratch terminal with their existing chat access. */
+	terminal?: true;
 	state: AgentState;
 	/** True while the bridge is connected, i.e. the chat can reach the agent. */
 	connected: boolean;
@@ -394,7 +396,30 @@ export interface UserInfo {
 	displayName: string;
 }
 
+export const TERMINAL_KEYS = ["Up", "Down", "Left", "Right", "Enter", "Escape", "Tab", "Backspace"] as const;
+export type TerminalKey = typeof TERMINAL_KEYS[number];
+export const TERMINAL_TEXT_MAX_BYTES = 256;
+
+interface TerminalChannel {
+	agentKey: string;
+	requestId: string;
+}
+
+export type TerminalRequest = TerminalChannel & (
+	| { type: "terminalOpen" | "terminalClose" }
+	| { type: "terminalControl"; on: boolean }
+	| { type: "terminalKey"; key: TerminalKey }
+	| { type: "terminalText"; text: string }
+);
+
+export type TerminalUpdate = TerminalChannel & (
+	| { type: "terminalState"; status: "open"; control: "available" | "yours" | "busy" }
+	| { type: "terminalState"; status: "closed"; error?: string }
+	| { type: "terminalScreen"; text: string }
+);
+
 export type HubToBrowser =
+	| TerminalUpdate
 	| (ModelReply & { agentKey: string })
 	| { type: "modelFavorites"; favorites: ModelPreset[] }
 	| { type: "hello"; user: UserInfo; protocol: number; /** Display names of every user, keyed by id, to label marks set by others. */ users?: Record<string, string>; modelFavorites?: ModelPreset[] }
@@ -423,6 +448,7 @@ export type HubToBrowser =
 	| { type: "error"; message: string };
 
 export type BrowserToHub =
+	| TerminalRequest
 	| (ModelRequest & { agentKey: string })
 	| { type: "startSession"; requestId: string; profileId: string }
 	| { type: "closeSession"; requestId: string; agentKey: string }

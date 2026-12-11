@@ -60,6 +60,7 @@ export class SessionStore {
 	private sessions = new Map<string, StoredSession>();
 	private readonly file: string | undefined;
 	private readonly now: () => number;
+	private writes = Promise.resolve();
 
 	constructor(file: string | undefined, now: () => number = Date.now) {
 		this.file = file;
@@ -84,13 +85,18 @@ export class SessionStore {
 		}
 	}
 
-	private async persist(): Promise<void> {
-		if (!this.file) return;
-		await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
-		const temp = `${this.file}.${process.pid}.tmp`;
-		await writeFile(temp, JSON.stringify(Object.fromEntries(this.sessions)), { mode: 0o600 });
-		await chmod(temp, 0o600);
-		await rename(temp, this.file);
+	private persist(): Promise<void> {
+		const file = this.file;
+		if (!file) return Promise.resolve();
+		const write = this.writes.then(async () => {
+			await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+			const temp = `${file}.${process.pid}.tmp`;
+			await writeFile(temp, JSON.stringify(Object.fromEntries(this.sessions)), { mode: 0o600 });
+			await chmod(temp, 0o600);
+			await rename(temp, file);
+		});
+		this.writes = write.catch(() => undefined);
+		return write;
 	}
 
 	async create(user: string): Promise<{ token: string; expiresAt: number }> {
@@ -119,9 +125,15 @@ export class SessionStore {
 	}
 
 	/** Removes every session of a user (e.g. after their password changed). */
-	async destroyUser(user: string): Promise<void> {
-		for (const [key, session] of this.sessions) if (session.user === user) this.sessions.delete(key);
-		await this.persist();
+	destroyUser(user: string): Promise<void> {
+		return this.destroyUsers(new Set([user]));
+	}
+
+	/** Invalidate all affected sessions in memory before any disk I/O. */
+	destroyUsers(users: ReadonlySet<string>): Promise<void> {
+		if (!users.size) return Promise.resolve();
+		for (const [key, session] of this.sessions) if (users.has(session.user)) this.sessions.delete(key);
+		return this.persist();
 	}
 }
 

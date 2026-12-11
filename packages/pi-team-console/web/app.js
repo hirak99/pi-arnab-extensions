@@ -3,7 +3,7 @@ import { store, on, send, setSocket, selectAgent, selectedAgent, agentLabel, toa
 import { esc, dur } from "./render.js";
 import { initSidebar, renderSidebar } from "./sidebar.js";
 import { catchUp, initFeed, onAroundWindow, onJumpFailed, onLiveMessage, onNewerPage, renderFeed, resetRead } from "./feed.js";
-import { initBoard, renderBoard, renderTabs } from "./board.js";
+import { initBoard, renderBoard, renderTabs, switchView } from "./board.js";
 import { initComposer, renderComposer } from "./composer.js";
 import { initViewport } from "./viewport.js";
 import { initReading } from "./reading.js";
@@ -14,10 +14,12 @@ import { initStats, renderStatsBar } from "./stats.js";
 import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, inputWaitText, itemsOf } from "./running.js";
 import { subagentCountText } from "./subagent-models.js";
 import { createSessionControls } from "./session-controls.js";
+import { createTerminal } from "./terminal.js";
 import { appUrl, websocketUrl } from "./paths.js";
 
 const $ = (id) => document.getElementById(id);
 const sessionControls = createSessionControls((key) => requestAgent(key, "start"));
+const terminal = createTerminal(send);
 let modelSocketReady = false;
 const modelPicker = createModelPicker(send, (key, current) => {
 	const a = selectedAgent();
@@ -112,6 +114,7 @@ function renderAll() {
 	renderSidebar();
 	renderChatHeader();
 	renderStatus();
+	syncTerminal();
 	renderBoard();
 	renderComposer();
 	renderFeed("replace");
@@ -123,6 +126,11 @@ function ensureOpen() {
 	if (!store.selected || store.openedKey === store.selected) return;
 	if (!store.agents.some((a) => a.key === store.selected)) return;
 	if (send({ type: "open", agentKey: store.selected })) store.openedKey = store.selected;
+}
+
+function syncTerminal() {
+	// The hub checks browser.openKey. The same socket must have sent chat open first.
+	terminal.sync(selectedAgent(), modelSocketReady ? store.openedKey : null);
 }
 
 // A notification or successful start can name an agent before it appears in the list.
@@ -174,6 +182,10 @@ function handle(m) {
 		case "sessionControlResult":
 			sessionControls.receive(m);
 			break;
+		case "terminalState":
+		case "terminalScreen":
+			terminal.receive(m);
+			break;
 		case "stats":
 			store.stats = m.sources ?? [];
 			renderStatsBar();
@@ -190,13 +202,15 @@ function handle(m) {
 				applyPendingAgent();
 				break;
 			}
+			ensureOpen();
+			syncTerminal();
 			renderSidebar();
 			renderChatHeader();
 			renderStatus();
 			renderComposer();
 			renderTitle();
 			if (before !== agentLabel(selectedAgent())) renderFeed("keep");
-			ensureOpen();
+			renderTabs();
 			applyPendingAgent();
 			break;
 		}
@@ -281,6 +295,8 @@ function connect() {
 		attempt = 0;
 		$("banner").hidden = true;
 		store.openedKey = null;
+		terminal.sync(null, null);
+		renderTabs();
 		resetRead();
 		// Wait for the new socket's agent list before opening a previously selected session.
 	};
@@ -297,6 +313,8 @@ function connect() {
 		store.openedKey = null;
 		store.loadingOlder = false;
 		modelSocketReady = false;
+		terminal.sync(null, null);
+		renderTabs();
 		resetSessionControls();
 		renderStatus();
 		$("banner").hidden = false;
@@ -330,6 +348,7 @@ function showApp(user) {
 function showLogin() {
 	active = false;
 	clearTimeout(timer);
+	terminal.sync(null, null);
 	if (ws) ws.close();
 	ws = null;
 	setSocket(null);
@@ -366,6 +385,8 @@ async function login(e) {
 async function logout() {
 	active = false;
 	modelSocketReady = false;
+	terminal.sync(null, null);
+	renderTabs();
 	resetSessionControls();
 	renderStatus();
 	await pushOffForSignOut();
@@ -383,11 +404,28 @@ function wire() {
 	initRunning(renderStatus);
 	initStats();
 	initPush((key) => requestAgent(key));
-	on("select", () => {
-		renderAll();
+	// Send the detach on the old chat attachment before selectAgent opens the next chat.
+	on("beforeSelect", () => terminal.hide());
+	on("select", renderAll);
+	on("view", (view) => {
+		if (view === "terminal") {
+			ensureOpen();
+			syncTerminal();
+			terminal.show();
+		} else terminal.hide();
+		renderTabs();
 	});
-	on("view", renderTabs);
-	$("burger").addEventListener("click", () => document.body.classList.toggle("show-agents"));
+	const leaveTerminal = () => {
+		if (document.body.classList.contains("show-terminal")) switchView("chat");
+	};
+	window.addEventListener("pagehide", leaveTerminal);
+	window.addEventListener("popstate", leaveTerminal);
+	document.addEventListener("visibilitychange", () => {
+		if (document.hidden) leaveTerminal();
+	});
+	$("burger").addEventListener("click", () => {
+		if (document.body.classList.toggle("show-agents")) leaveTerminal();
+	});
 	$("backdrop").addEventListener("click", () => document.body.classList.remove("show-agents"));
 	$("me").addEventListener("click", (e) => {
 		if (e.target.closest("#usermenu")) return;

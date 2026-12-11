@@ -534,6 +534,28 @@ with an updated bridge and no active jobs, watches, subagents, or UI prompt.
 There is no forced kill. Closing preserves the chat under normal ephemeral
 retention. A currently registered session must be closed outside these controls.
 
+## Use the Scratch terminal
+
+Open **Terminal** on a connected Scratch session to mirror its current Pi screen.
+On a phone, use the arrow, Enter, Esc, Tab, and Backspace buttons. Select
+**Take keyboard** first; only one browser tab controls the pane at a time.
+On desktop, focus the terminal before using the keyboard. Tab moves browser
+focus; use the keypad's Tab button to send Tab to Pi. Use the text field for
+longer input or a phone keyboard. Release control when done; it also expires
+after 90 seconds without input.
+
+Anyone with `chat` access to that Scratch session can see its **unredacted**
+terminal screen and operate its menus, including approving prompts. `view`
+gives no terminal access. There is no separate grant; the start/close allowlist
+only applies to starting and closing sessions. Give `chat` only to users you
+trust with the terminal, not just the chat transcript. Terminal frames are not
+added to chat history or sent as notifications. Revoking access stops further
+frames and queued keystrokes; it cannot undo anything delivered already.
+
+This is a live, plain-text mirror and keypad, not a new shell, terminal
+emulator, or scrollback viewer. It works with the hub's dedicated tmux pane for
+Scratch, not custom launch profiles, external terminals, or offline sessions.
+
 ## Install as an app, and notifications
 
 The console is an installable web app (PWA). In Firefox on Android open the menu and

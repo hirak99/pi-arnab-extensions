@@ -1,4 +1,4 @@
-// Board panel (flags, highlights, bookmarks) and the Chat/Board tab bar.
+// Board panel (flags, highlights, bookmarks) and the agent view tabs.
 import { store, send, nameOf, agentLabel, selectedAgent, emit } from "./store.js";
 import { esc, dur, fmtTime, renderInline, renderMarkdown } from "./render.js";
 import { jumpTo, onFeedShown } from "./feed.js";
@@ -64,21 +64,26 @@ function markClipped() {
 	for (const body of document.querySelectorAll("#board .cardbody")) body.classList.toggle("clipped", body.scrollHeight > body.clientHeight + 1);
 }
 
-// On narrow screens the board replaces the chat. The agent bar and this tab bar sit above both
-// (outside the chat column), so they stay and the way back to the chat is always there.
+// The board replaces chat on narrow screens; the terminal replaces chat at any width.
 export function renderTabs() {
 	markClipped();
-	const board = document.body.classList.contains("show-board");
-	$("tabs").innerHTML = `<button class="tab${board ? "" : " on"}" data-view="chat">Chat</button><button class="tab${board ? " on" : ""}" data-view="board">Board · ${boardCount()}</button>`;
+	const active = document.body.classList.contains("show-terminal") ? "terminal" :
+		document.body.classList.contains("show-board") ? "board" : "chat";
+	const boardTab = $("board-tab");
+	const label = `Board · ${boardCount()}`;
+	if (boardTab.textContent !== label) boardTab.textContent = label;
+	for (const tab of $("tabs").querySelectorAll("[data-view]")) {
+		if (tab.classList.toggle("on", tab.dataset.view === active)) tab.setAttribute("aria-current", "true");
+		else tab.removeAttribute("aria-current");
+	}
 }
 
-function switchView(view) {
+export function switchView(view) {
 	document.body.classList.toggle("show-board", view === "board");
 	// The phone's folded-bars reading mode belongs to the chat; leave it behind.
 	document.body.classList.remove("reading");
-	renderTabs();
+	emit("view", view);
 	if (view === "chat") onFeedShown();
-	emit("view");
 }
 
 export function initBoard() {
@@ -95,6 +100,6 @@ export function initBoard() {
 	});
 	$("tabs").addEventListener("click", (e) => {
 		const tab = e.target.closest("[data-view]");
-		if (tab) switchView(tab.dataset.view);
+		if (tab && !tab.hidden) switchView(tab.dataset.view);
 	});
 }

@@ -96,7 +96,11 @@
       <div class="runlist" id="runlist" hidden></div>
     </div>
   </div>
-  <div class="tabs" id="tabs"></div>
+  <nav class="tabs" id="tabs" aria-label="Agent views">
+    <button class="tab on" id="chat-tab" type="button" data-view="chat" aria-controls="chat" aria-current="true">Chat</button>
+    <button class="tab" id="board-tab" type="button" data-view="board" aria-controls="board">Board</button>
+    <button class="tab" id="terminal-tab" type="button" data-view="terminal" aria-controls="terminal-panel" hidden>Terminal</button>
+  </nav>
 
   <main id="chat">
     <div class="feedwrap">
@@ -117,6 +121,37 @@
       <kbd>/model</kbd> <kbd>/thinking</kbd> <kbd>/reload</kbd> <kbd>/compact</kbd> <kbd>/stop</kbd> <kbd>/help</kbd>
     </div>
   </main>
+
+  <section class="terminal" id="terminal-panel" aria-label="Scratch terminal" hidden>
+    <div class="terminal-toolbar">
+      <p id="terminal-status" role="status"></p>
+      <button class="session-action" id="terminal-attach" type="button">Attach terminal</button>
+      <button class="session-action" id="terminal-control" type="button" hidden>Take keyboard</button>
+      <button class="session-action" id="terminal-detach" type="button" hidden>Detach terminal</button>
+    </div>
+    <pre class="terminal-screen" id="terminal-screen" tabindex="0" aria-label="Scratch terminal screen" aria-describedby="terminal-help" hidden></pre>
+    <div class="terminal-keys" id="terminal-keys" hidden>
+      <p id="terminal-help">With keyboard control, focus the screen to type. Tab moves focus; the Tab button sends it to Scratch.</p>
+      <div class="terminal-keypad" role="group" aria-label="Terminal keypad">
+        <button class="session-action" type="button" data-terminal-key="Up">Up</button>
+        <button class="session-action" type="button" data-terminal-key="Down">Down</button>
+        <button class="session-action" type="button" data-terminal-key="Left">Left</button>
+        <button class="session-action" type="button" data-terminal-key="Right">Right</button>
+        <button class="session-action" type="button" data-terminal-key="Enter">Enter</button>
+        <button class="session-action" type="button" data-terminal-key="Escape">Escape</button>
+        <button class="session-action" type="button" data-terminal-key="Tab">Tab</button>
+        <button class="session-action" type="button" data-terminal-key="Backspace">Backspace</button>
+      </div>
+    </div>
+    <form class="terminal-form" id="terminal-form" autocomplete="off" hidden>
+      <label for="terminal-text">Literal text</label>
+      <div class="terminal-text-row">
+        <textarea id="terminal-text" rows="1" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="terminal-feedback"></textarea>
+        <button class="session-action" type="submit">Send text</button>
+      </div>
+      <p id="terminal-feedback" role="status"></p>
+    </form>
+  </section>
 
   <section class="board" id="board"></section>
 </div>

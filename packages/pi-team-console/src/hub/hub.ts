@@ -32,6 +32,8 @@ import type {
 	ModelReply,
 	ModelRequest,
 	SessionCloseReply,
+	TerminalRequest,
+	TerminalUpdate,
 	ToolInfo,
 	UserInfo,
 } from "../protocol.ts";
@@ -46,6 +48,7 @@ import type { PushSender } from "./push.ts";
 import { HubStore, STALE_AGENT_TTL_MS, cardPreviewOf, isValidAgentKey, previewOf, replyExcerpt, type KnownAgent } from "./store.ts";
 import type { RegistryAgent, RegistrySource } from "./registry.ts";
 import { launchSession, SessionLaunchError } from "./session-launcher.ts";
+import { isScratchId, ScratchTerminal, tmuxTerminal, type TerminalTransport } from "./scratch-terminal.ts";
 
 const COOKIE_NAME = "pi_web_session";
 const MAX_JSON_BODY = 4096;
@@ -60,6 +63,7 @@ const MAX_PENDING_MODEL_REQUESTS_PER_BROWSER = 4;
 const SESSION_START_TIMEOUT_MS = 12_000;
 const SESSION_CLOSE_TIMEOUT_MS = 7000;
 const MAX_SESSION_REQUEST_IDS = 64;
+const MAX_TERMINAL_BUFFERED_BYTES = 256 * 1024;
 
 const SECURITY_HEADERS: Record<string, string> = {
 	"Content-Security-Policy":
@@ -112,6 +116,8 @@ export interface HubOptions {
 	pushHosts?: readonly string[];
 	/** Tests can simulate the exact launch/bridge handshake without creating a terminal. */
 	sessionLaunch?: typeof launchSession;
+	/** Tests can exercise the browser and ACL flow without a live tmux pane. */
+	terminalTransport?: TerminalTransport;
 }
 
 interface LiveAgent {
@@ -249,6 +255,7 @@ export class Hub {
 	private registrySignature = "";
 	private live = new Map<string, LiveAgent>();
 	private browsers = new Set<BrowserConn>();
+	private readonly terminal: ScratchTerminal<BrowserConn>;
 	private pendingModels = new Map<string, PendingModelRequest>();
 	private startingSession: { key: string; ready: (connected: boolean) => void } | undefined;
 	private pendingCloses = new Map<string, PendingSessionClose>();
@@ -280,6 +287,7 @@ export class Hub {
 
 	constructor(options: HubOptions) {
 		this.options = options;
+		this.terminal = new ScratchTerminal(options.terminalTransport ?? tmuxTerminal, (browser, message) => this.sendTerminal(browser, message));
 		const basePath = options.config.server.basePath;
 		this.mountRoot = basePath === "/" ? "/" : `${basePath}/`;
 		// Keep existing root sessions compatible. A legacy root cookie also
@@ -415,6 +423,9 @@ export class Hub {
 			// The name is not part of the listener, so it always applies.
 			server: restartRequired ? { ...previous.server, name: next.server.name } : next.server,
 		};
+		const signedOut = new Set([...removed, ...passwordChanged]);
+		const revokeSessions = this.sessions.destroyUsers(signedOut);
+		for (const browser of this.browsers) if (signedOut.has(browser.user.id)) this.signOutBrowser(browser);
 		this.store.setMaxMessages(next.history.maxMessagesPerAgent);
 		if (JSON.stringify(previous.serverStats) !== JSON.stringify(next.serverStats)) {
 			this.stats.stop();
@@ -427,11 +438,9 @@ export class Hub {
 		// Someone whose access to the open agent was withdrawn stops receiving it at once; the agent list follows.
 		this.closeViewsWithoutAccess();
 		this.scheduleAgents();
-		for (const id of removed) await this.push?.removeUser(id);
-		for (const id of [...removed, ...passwordChanged]) {
-			await this.sessions.destroyUser(id);
-			for (const browser of this.browsers) if (browser.user.id === id) browser.ws.close(4003, "signed out");
-		}
+		await Promise.all([revokeSessions, (async () => {
+			for (const id of removed) await this.push?.removeUser(id);
+		})()]);
 		return { added, removed, passwordChanged, restartRequired };
 	}
 
@@ -518,6 +527,7 @@ export class Hub {
 
 	async stop(): Promise<void> {
 		this.stopped = true;
+		this.terminal.stop();
 		this.startingSession?.ready(false);
 		for (const pending of this.pendingCloses.values()) pending.finish("The hub is stopping.");
 		for (const timer of [this.heartbeat, this.registryTimer, this.agentsTimer, this.pruneTimer, this.ephemeralTimer]) if (timer) clearTimeout(timer);
@@ -569,6 +579,7 @@ export class Hub {
 
 	private closeViewsWithoutAccess(): void {
 		for (const browser of this.browsers) if (browser.openKey && !this.canSee(browser.user.id, browser.openKey)) delete browser.openKey;
+		this.terminal.validate();
 	}
 
 	private async refreshRegistry(notify = false): Promise<void> {
@@ -684,7 +695,7 @@ export class Hub {
 			if (!this.originOk(req, false)) return this.json(res, 403, { error: "Bad origin" });
 			const token = parseCookies(req.headers.cookie)[this.cookieName];
 			const destroyed = this.sessions.destroy(token);
-			for (const browser of this.browsers) if (browser.sessionToken === token) browser.ws.close(4003, "signed out");
+			for (const browser of this.browsers) if (browser.sessionToken === token) this.signOutBrowser(browser);
 			await destroyed;
 			return this.json(res, 200, { ok: true }, { "Set-Cookie": this.sessionCookie("", 0) });
 		}
@@ -790,7 +801,8 @@ export class Hub {
 		}
 		const user = this.options.config.users[body.user];
 		const ok = user ? await verifyPassword(body.password, user.passwordHash) : await verifyAgainstDummy(body.password);
-		if (!ok || !user) {
+		// Password verification is asynchronous; a config reload may have revoked this credential.
+		if (!ok || !user || this.options.config.users[body.user]?.passwordHash !== user.passwordHash) {
 			this.throttle.recordFailure(body.user);
 			return this.json(res, 401, { error: "Invalid username or password" });
 		}
@@ -1025,6 +1037,7 @@ export class Hub {
 			if (agent.ephemeral && (names.get(agent.name) ?? 0) > 1) agent.name += ` · ${agent.key.slice(-8)}`;
 			agent.access = this.canChat(user, agent.key) ? "chat" : "view";
 			if (this.closeCandidate(user, agent.key)) agent.canCloseSession = true;
+			if (this.terminalCandidate(user, agent.key)) agent.terminal = true;
 		}
 		const teams = [...new Set(agents.flatMap((agent) => agent.teams))].sort((a, b) => a.localeCompare(b));
 		const profiles = this.canManageSessions(user)
@@ -1177,6 +1190,7 @@ export class Hub {
 				const recorded = owned && this.activeAgent(closedKey) !== undefined;
 				if (owned) {
 					this.live.delete(closedKey);
+					this.terminal.validate();
 					this.store.setDisconnected(closedKey, Date.now());
 					this.scheduleEphemeralExpiry();
 					this.scheduleAgents();
@@ -1218,8 +1232,7 @@ export class Hub {
 			if (previous && previous.ws !== ws) previous.ws.close(4001, "replaced");
 			const now = new Date().toISOString();
 			const status = isRecord(message.status) ? (message.status as AgentStatus) : {};
-			const scratch = message.ephemeral === true && message.scratch === true && basename(message.cwd) === message.sessionId &&
-				/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(message.sessionId);
+			const scratch = message.ephemeral === true && message.scratch === true && basename(message.cwd) === message.sessionId && isScratchId(message.sessionId);
 			this.bridgeKeys.set(ws, message.sessionId);
 			this.live.set(message.sessionId, {
 				ws,
@@ -1243,6 +1256,7 @@ export class Hub {
 					disconnectedAt: undefined,
 				});
 			} else this.rememberEphemeral(message.sessionId);
+			this.terminal.validate();
 			this.scheduleEphemeralExpiry();
 			this.send(ws, { type: "welcome", protocol: PROTOCOL_VERSION });
 			if (this.startingSession?.key === message.sessionId && message.ephemeral === true && !reg && this.activeAgent(message.sessionId)?.ws === ws) {
@@ -1518,6 +1532,7 @@ export class Hub {
 				const timer = setTimeout(() => finish("No shutdown confirmation. Check the session before retrying."), SESSION_CLOSE_TIMEOUT_MS);
 				timer.unref();
 				this.pendingCloses.set(key, { id, bridge: agent.ws, finish });
+				this.terminal.validate();
 				this.scheduleAgents();
 				this.send(agent.ws, { type: "sessionClose", requestId: id, expiresAt: Date.now() + SESSION_CLOSE_TIMEOUT_MS - 500 });
 			});
@@ -1559,6 +1574,40 @@ export class Hub {
 		} else pending.finish(reply.reason === "busy" ? "Pi is not idle. Wait for it to finish before closing."
 			: reply.reason === "registered" ? "This session is now registered and cannot be closed here."
 				: "The Pi session couldn't accept a shutdown request.");
+	}
+
+	// ── Scratch terminal ──────────────────────────────────────────────────────
+
+	private terminalCandidate(user: string, key: string): LiveAgent | undefined {
+		if (this.stopped || (this.options.registry && !this.registryHealthy) || !isScratchId(key) || this.sessionClosing(key) || !this.canChat(user, key)) return undefined;
+		const agent = this.activeAgent(key);
+		return agent?.scratch && agent.ws.readyState === WebSocket.OPEN && Number.isSafeInteger(agent.pid) && agent.pid > 1 ? agent : undefined;
+	}
+
+	private terminalTmuxPath(): string {
+		return (this.options.config.sessionControls ?? DEFAULT_SESSION_CONTROLS).tmuxPath;
+	}
+
+	private sendTerminal(browser: BrowserConn, message: TerminalUpdate): void {
+		if (!this.browserAuthenticated(browser)) return;
+		if (browser.ws.bufferedAmount > MAX_TERMINAL_BUFFERED_BYTES) browser.ws.terminate();
+		else this.send(browser.ws, message);
+	}
+
+	private handleTerminal(browser: BrowserConn, request: TerminalRequest): void {
+		const { agentKey, requestId } = request;
+		if (!isScratchId(agentKey) || typeof requestId !== "string" || !/^[\w-]{1,80}$/.test(requestId)) return;
+		if (request.type !== "terminalOpen") return this.terminal.handle(browser, request);
+		if (!this.terminal.admitOpen(browser)) return;
+		const agent = browser.openKey === agentKey ? this.terminalCandidate(browser.user.id, agentKey) : undefined;
+		const failed = (error: string) => this.sendTerminal(browser, { type: "terminalState", agentKey, requestId, status: "closed", error });
+		if (!agent) return failed("This terminal is not available.");
+		const tmuxPath = this.terminalTmuxPath();
+		const allowed = () => this.browserAuthenticated(browser) && browser.openKey === agentKey &&
+			this.terminalCandidate(browser.user.id, agentKey) === agent && tmuxPath === this.terminalTmuxPath();
+		if (!this.terminal.open(browser, browser.user.id, { agentKey, pid: agent.pid, tmuxPath, socket: join(this.options.paths.state, "sessions.tmux") }, requestId, allowed)) {
+			failed("Too many terminals are open. Try again after another terminal is closed.");
+		}
 	}
 
 	// ── model picker request routing ───────────────────────────────────────────
@@ -1631,10 +1680,15 @@ export class Hub {
 
 	// ── browser connections ────────────────────────────────────────────────────
 
+	private signOutBrowser(browser: BrowserConn): void {
+		browser.ws.close(4003, "signed out");
+		this.terminal.forget(browser);
+	}
+
 	private browserAuthenticated(browser: BrowserConn): boolean {
 		if (browser.ws.readyState !== WebSocket.OPEN) return false;
 		if (this.sessions.get(browser.sessionToken) === browser.user.id && Object.hasOwn(this.options.config.users, browser.user.id)) return true;
-		browser.ws.close(4003, "signed out");
+		this.signOutBrowser(browser);
 		return false;
 	}
 
@@ -1666,6 +1720,7 @@ export class Hub {
 			void work.then(() => this.browserWork.delete(work));
 		});
 		ws.on("close", () => {
+			this.terminal.forget(browser);
 			this.closeModelRequests(ws);
 			this.browsers.delete(browser);
 			this.stats.setViewers(this.browsers.size);
@@ -1686,6 +1741,13 @@ export class Hub {
 		const keyOf = (value: unknown): string | undefined => (isValidAgentKey(value) ? value : undefined);
 
 		switch (message.type) {
+			case "terminalOpen":
+			case "terminalClose":
+			case "terminalControl":
+			case "terminalKey":
+			case "terminalText":
+				this.handleTerminal(browser, message);
+				return;
 			case "startSession":
 			case "closeSession":
 				await this.handleSessionControl(browser, message);
@@ -1714,6 +1776,7 @@ export class Hub {
 			case "open": {
 				const key = keyOf(message.agentKey);
 				if (!key || !this.canSee(user.id, key)) return fail("Unknown agent");
+				if (browser.openKey !== key) this.terminal.close(browser);
 				browser.openKey = key;
 				const { messages, hasMore } = await this.store.tail(key, INITIAL_HISTORY_PAGE);
 				if (!this.browserAuthenticated(browser) || browser.openKey !== key || !this.canSee(user.id, key)) return;

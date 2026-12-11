@@ -376,13 +376,12 @@ export function startQuote(messageId) {
 
 /** Bring a message into view. One that is not loaded is fetched with a window of history around it first. */
 export function jumpTo(messageId) {
-	// Coming from the board (narrow screens), the feed was hidden and is only now laid out. Showing
-	// it must not scroll to the bottom first: the scroll handler would then see "at the bottom",
-	// and the resize of the feed would keep it there, overriding the jump.
-	const fromBoard = document.body.classList.contains("show-board");
+	// If another view hid the feed, restore it without scrolling to the bottom first:
+	// the resize of the feed would then keep it at the bottom, overriding the jump.
+	const fromBoard = document.body.classList.contains("show-board") || document.body.classList.contains("show-terminal");
 	if (fromBoard) {
 		document.body.classList.remove("show-board");
-		emit("view");
+		emit("view", "chat");
 	}
 	const el = $("feed").querySelector(`.msg[data-mid="${CSS.escape(messageId)}"]`);
 	if (!el) {
