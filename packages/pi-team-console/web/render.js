@@ -1,8 +1,8 @@
 // Pure helpers: escaping, tag parsing (mirror of src/protocol.ts), time
 // formatting, and the sanitized markdown + math pipeline.
-import { marked } from "/vendor/marked.js";
-import DOMPurify from "/vendor/purify.js";
-import katex from "/vendor/katex.mjs";
+import { marked } from "./vendor/marked.js";
+import DOMPurify from "./vendor/purify.js";
+import katex from "./vendor/katex.mjs";
 
 export function esc(value) {
 	return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);

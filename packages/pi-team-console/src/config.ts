@@ -64,6 +64,8 @@ export interface ConsoleConfig {
 		name: string;
 		host: string;
 		port: number;
+		/** Single browser mount, normalized to "/" or an absolute path without a trailing slash. */
+		basePath: string;
 		/**
 		 * True when browsers reach the server over HTTPS (Tailscale serve, a
 		 * Cloudflare tunnel, a TLS proxy): the session cookie is marked Secure.
@@ -91,7 +93,7 @@ export interface ConsoleConfig {
 }
 
 export const DEFAULT_CONFIG: ConsoleConfig = {
-	server: { name: "Pi Team", host: "127.0.0.1", port: 8787, secure: false },
+	server: { name: "Pi Team", host: "127.0.0.1", port: 8787, basePath: "/", secure: false },
 	users: {},
 	access: DEFAULT_ACCESS,
 	history: { maxMessagesPerAgent: 2000 },
@@ -160,6 +162,15 @@ export function userIdProblem(id: string): string | undefined {
 	return undefined;
 }
 
+function parseBasePath(raw: unknown): string {
+	if (raw === undefined || raw === "/") return DEFAULT_CONFIG.server.basePath;
+	if (typeof raw === "string" && raw.length <= 256 && /^(?:\/[A-Za-z0-9._~-]+)+\/?$/.test(raw) &&
+		!raw.split("/").some((segment) => segment === "." || segment === "..")) {
+		return raw.endsWith("/") ? raw.slice(0, -1) : raw;
+	}
+	throw new ConfigError("server.basePath must be / or an absolute path such as /agents, with plain URL path segments");
+}
+
 /** Validates untrusted JSON and fills defaults. Throws ConfigError with a precise message. */
 export function parseConfig(raw: unknown): ConsoleConfig {
 	if (!isRecord(raw)) throw new ConfigError("config must be a JSON object");
@@ -169,6 +180,7 @@ export function parseConfig(raw: unknown): ConsoleConfig {
 	const port = server.port ?? DEFAULT_CONFIG.server.port;
 	const secure = server.secure ?? DEFAULT_CONFIG.server.secure;
 	const name = server.name ?? DEFAULT_CONFIG.server.name;
+	const basePath = parseBasePath(server.basePath);
 	// eslint-disable-next-line no-control-regex
 	if (typeof name !== "string" || !name.trim() || name.trim().length > 40 || /[\u0000-\u001f\u007f]/.test(name)) {
 		throw new ConfigError("server.name must be 1 to 40 characters without control characters");
@@ -210,7 +222,7 @@ export function parseConfig(raw: unknown): ConsoleConfig {
 		throw error;
 	}
 	const sessionControls = parseSessionControls(raw.sessionControls, users);
-	return { server: { name: name.trim(), host: host.trim(), port, secure }, users, access, ...(sessionControls ? { sessionControls } : {}), history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push), toolDetails: parseToolDetails(raw.toolDetails), messageDetails: parseSwitch("messageDetails", raw.messageDetails, DEFAULT_CONFIG.messageDetails) };
+	return { server: { name: name.trim(), host: host.trim(), port, basePath, secure }, users, access, ...(sessionControls ? { sessionControls } : {}), history: { maxMessagesPerAgent: max }, serverStats: parseServerStats(raw.serverStats), push: parsePush(raw.push), toolDetails: parseToolDetails(raw.toolDetails), messageDetails: parseSwitch("messageDetails", raw.messageDetails, DEFAULT_CONFIG.messageDetails) };
 }
 
 function parseSessionControls(raw: unknown, users: Record<string, ConsoleUser>): SessionControlsConfig | undefined {

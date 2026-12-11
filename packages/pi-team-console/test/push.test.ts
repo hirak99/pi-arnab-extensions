@@ -65,6 +65,32 @@ test("the key pair is made once and kept, the file is owner-only, and subscripti
 	}
 });
 
+test("moving the browser mount stops delivery to the old worker without resetting preferences", async () => {
+	const { file, svc, cleanup } = await service();
+	try {
+		await svc.add("sample", fakeSubscription("root-worker"));
+		await svc.setPrefs("sample", { reviewMuted: false });
+		const delivered: string[] = [];
+		const sender: PushSender = async (sub) => { delivered.push(sub.endpoint); };
+		const nested = await PushService.open(file, { scope: "/tools/agents/", sender });
+		assert.equal(nested.count("sample"), 0);
+		assert.equal(nested.prefs("sample").reviewMuted, false);
+		assert.deepEqual(await nested.notify("sample", "{}", "mailto:sample@example.invalid"), { sent: 0, removed: 0 });
+		const current = fakeSubscription("nested-worker");
+		await nested.add("sample", current);
+		const reopened = await PushService.open(file, { scope: "/tools/agents/", sender });
+		assert.equal(reopened.count("sample"), 1);
+		await reopened.notify("sample", "{}", "mailto:sample@example.invalid");
+		assert.deepEqual(delivered, [current.endpoint]);
+		const root = await PushService.open(file, { sender });
+		assert.equal(root.count("sample"), 1);
+		await root.notify("sample", "{}", "mailto:sample@example.invalid");
+		assert.deepEqual(delivered, [current.endpoint, fakeSubscription("root-worker").endpoint]);
+	} finally {
+		await cleanup();
+	}
+});
+
 test("add moves a repeated endpoint between users, caps each user at five, and remove only touches your own", async () => {
 	const { svc, cleanup } = await service();
 	try {

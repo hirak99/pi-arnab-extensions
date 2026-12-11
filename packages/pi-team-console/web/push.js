@@ -1,5 +1,6 @@
 // Notifications: registers the service worker and lets a person turn push notifications on or off for this device.
 import { toast } from "./store.js";
+import { appUrl } from "./paths.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -12,20 +13,43 @@ function keyBytes(base64url) {
 
 const sameBytes = (a, b) => a && b && a.byteLength === b.byteLength && new Uint8Array(a).every((v, i) => v === new Uint8Array(b)[i]);
 
-async function post(path, body) {
-	const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+async function post(path, body, signal) {
+	const res = await fetch(appUrl(path), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
 	if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
 }
 
+let registration;
+
+async function registerWorker(url, scope) {
+	// `ready` can resolve to an old root worker before the mounted worker activates.
+	const reg = await navigator.serviceWorker.register(url, { scope });
+	if (reg.scope !== scope) throw new Error("Unexpected service worker scope");
+	const worker = reg.active ?? reg.installing ?? reg.waiting;
+	if (!worker) throw new Error("No service worker to activate");
+	if (worker.state === "activated") return reg;
+	await new Promise((resolve, reject) => {
+		function check() {
+			const state = worker.state;
+			if (state !== "activated" && state !== "redundant") return;
+			worker.removeEventListener("statechange", check);
+			if (state === "activated") resolve();
+			else reject(new Error("Service worker failed to activate"));
+		}
+		worker.addEventListener("statechange", check);
+		check();
+	});
+	return reg;
+}
+
 async function currentSubscription() {
-	const reg = await navigator.serviceWorker.ready;
+	const reg = await registration;
 	return { reg, sub: await reg.pushManager.getSubscription() };
 }
 
 /** Subscribes this device (permission must already be granted) and tells the hub. Replaces a subscription made with an older hub key. */
 async function subscribe() {
 	const { reg, sub: existing } = await currentSubscription();
-	const { publicKey } = await (await fetch("/api/push/key")).json();
+	const { publicKey } = await (await fetch(appUrl("api/push/key"))).json();
 	const wanted = keyBytes(publicKey);
 	let sub = existing;
 	if (sub && !sameBytes(sub.options.applicationServerKey, wanted.buffer)) {
@@ -33,7 +57,7 @@ async function subscribe() {
 		sub = null;
 	}
 	sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: wanted });
-	await post("/api/push/subscribe", { subscription: sub.toJSON() });
+	await post("api/push/subscribe", { subscription: sub.toJSON() });
 }
 
 /** Shows this person's four notification switches; they follow the person, not the device. */
@@ -44,7 +68,7 @@ export async function renderPushPrefs() {
 		return;
 	}
 	try {
-		const { prefs } = await (await fetch("/api/push/prefs")).json();
+		const { prefs } = await (await fetch(appUrl("api/push/prefs"))).json();
 		for (const input of box.querySelectorAll("input[data-cat]")) input.checked = prefs[input.dataset.cat] !== false;
 		box.hidden = false;
 	} catch {
@@ -54,7 +78,7 @@ export async function renderPushPrefs() {
 
 async function savePref(input) {
 	try {
-		await post("/api/push/prefs", { [input.dataset.cat]: input.checked });
+		await post("api/push/prefs", { [input.dataset.cat]: input.checked });
 	} catch (err) {
 		input.checked = !input.checked;
 		toast(`Could not save: ${err.message}`);
@@ -84,7 +108,7 @@ async function toggle() {
 	try {
 		const { sub } = await currentSubscription();
 		if (sub && Notification.permission === "granted") {
-			await post("/api/push/unsubscribe", { endpoint: sub.endpoint }).catch(() => {});
+			await post("api/push/unsubscribe", { endpoint: sub.endpoint }).catch(() => {});
 			await sub.unsubscribe();
 			toast("Notifications off on this device");
 		} else {
@@ -115,15 +139,32 @@ export async function syncPush() {
 	await renderPushPrefs();
 }
 
-/** Before sign-out: this device stops getting the signed-in person's notifications. */
+/** Push cleanup is best effort; worker activation or a stalled request must never block sign-out. */
 export async function pushOffForSignOut() {
 	if (!supported()) return;
+	const controller = new AbortController();
+	const { signal } = controller;
+	let timer;
+	const deadline = new Promise((resolve) => {
+		timer = setTimeout(() => {
+			controller.abort();
+			resolve();
+		}, 1500);
+	});
+	const cleanup = async () => {
+		const scope = appUrl("./").href;
+		const reg = await navigator.serviceWorker.getRegistration(scope);
+		if (signal.aborted || reg?.scope !== scope || !reg.active) return;
+		const sub = await reg.pushManager.getSubscription();
+		if (signal.aborted || !sub) return;
+		await post("api/push/unsubscribe", { endpoint: sub.endpoint }, signal).catch(() => {});
+		if (!signal.aborted) await sub.unsubscribe();
+	};
 	try {
-		const { sub } = await currentSubscription();
-		if (!sub) return;
-		await post("/api/push/unsubscribe", { endpoint: sub.endpoint }).catch(() => {});
-		await sub.unsubscribe();
-	} catch {}
+		await Promise.race([cleanup(), deadline]);
+	} catch {} finally {
+		clearTimeout(timer);
+	}
 }
 
 export function initPush(openAgent) {
@@ -132,9 +173,11 @@ export function initPush(openAgent) {
 		$("pushprefs").hidden = true;
 		return;
 	}
-	navigator.serviceWorker.register("/sw.js").catch((err) => console.warn("service worker failed", err));
+	const workerUrl = appUrl("sw.js").href;
+	registration = registerWorker(workerUrl, appUrl("./").href);
+	registration.catch((err) => console.warn("service worker failed", err));
 	navigator.serviceWorker.addEventListener("message", (e) => {
-		if (e.data?.type === "open-agent" && typeof e.data.agentKey === "string") openAgent(e.data.agentKey);
+		if (e.source?.scriptURL === workerUrl && e.data?.type === "open-agent" && typeof e.data.agentKey === "string") openAgent(e.data.agentKey);
 	});
 	$("pushbtn").addEventListener("click", toggle);
 	$("pushprefs").addEventListener("change", (e) => {

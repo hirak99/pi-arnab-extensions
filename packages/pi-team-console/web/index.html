@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>{{name}}</title>
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="{{mount}}icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{mount}}apple-touch-icon.png">
+<link rel="manifest" href="{{mount}}manifest.webmanifest">
 <meta name="theme-color" content="#161b24">
 <meta name="application-name" content="{{name}}">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="/vendor/katex.css">
-<link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="{{mount}}vendor/katex.css">
+<link rel="stylesheet" href="{{mount}}styles.css">
 </head>
 <body>
 
@@ -124,6 +124,6 @@
 <div class="banner" id="banner" hidden>Reconnecting…</div>
 <div class="toast" id="toast" role="status" hidden></div>
 
-<script type="module" src="/app.js"></script>
+<script type="module" src="{{mount}}app.js"></script>
 </body>
 </html>

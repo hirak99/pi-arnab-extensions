@@ -4,6 +4,7 @@ import { chipClasses, stateText, toggleOpenTool } from "./tool-format.js";
 import { toolChipText } from "./subagent-models.js";
 import { latestLabel, liveAction, needsMoreNewer, showLatest, wantsNewer } from "./history-window.js";
 import { esc, renderInline, renderMarkdown, stripTagLine, parseTags, fmtTime, dur } from "./render.js";
+import { imagePath } from "./paths.js";
 
 const $ = (id) => document.getElementById(id);
 const FOLD_OVER = 320; // fold bubbles taller than this ...
@@ -115,7 +116,7 @@ function botHtml(m, marks, newestId) {
 	const name = agentLabel(selectedAgent()) || "agent";
 	const head = `<div class="msg bot ${cls}${store.shownMsg === m.id ? " show" : ""}" data-mid="${esc(m.id)}"><span class="avatar bot">🤖</span><div>` + whoHtml(name, m, marks) + addrHtml(marks);
 	if (m.role === "image") {
-		const src = `/api/image/${encodeURIComponent(m.image?.id ?? "")}`;
+		const src = esc(imagePath(m.image?.id ?? ""));
 		const figure = `<figure><img src="${src}" alt="${esc(m.text)}" data-full="${src}">${m.text ? `<figcaption>${esc(m.text)}</figcaption>` : ""}</figure>`;
 		return head + (cls ? `<div class="bubble">${taglineHtml(marks)}${figure}</div>` : figure) + actionsHtml(marks, true, false) + "</div></div>";
 	}

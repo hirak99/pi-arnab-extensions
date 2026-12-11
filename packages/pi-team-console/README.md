@@ -115,6 +115,9 @@ times the budget.
 - `server.host`/`port`: where the browser UI listens. The default is loopback;
   reach it over an SSH forward, or put an HTTPS front end (Tailscale serve,
   Cloudflare, a reverse proxy) in front.
+- `server.basePath`: the one browser mount. Omit it (or use `/`) to serve at the
+  root. For a mount such as `/agents`, the console serves only `/agents/` and
+  its children, and redirects the slashless URL to `/agents/`.
 - `server.secure`: set `true` when the UI is reached over HTTPS so cookies are
   marked `Secure`. The server reads no forwarded headers. It warns when bound
   to a non-loopback address with `secure: false`.
@@ -122,8 +125,37 @@ times the budget.
   pi-team-console` if installed as a service). Users (added, removed, new password), `access`, `history`, `server.name`,
   `serverStats`, `push`, `toolDetails` and `messageDetails` take effect;
   a removed user or one with a new password is signed out everywhere. Changes
-  to `server.host`, `port` or `secure` need a restart and are reported. A config that fails to parse is
-  rejected and the previous one stays in force.
+  to `server.host`, `port`, `basePath` or `secure` need a restart and are reported.
+  A config that fails to parse is rejected and the previous one stays in force.
+
+### Serve below a path with Tailscale
+
+For `/agents/`, merge these settings into the hub config and restart the hub
+(Pi bridges reconnect; no Pi reload is needed):
+
+```json
+{
+  "server": { "host": "127.0.0.1", "port": 8787, "secure": true, "basePath": "/agents" }
+}
+```
+
+On the hub machine, use the same prefix on both sides of the
+[Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) route:
+
+```sh
+tailscale serve --bg --set-path=/agents http://127.0.0.1:8787/agents
+```
+
+Serve strips its mount path before proxying; the `/agents` in the target adds
+it back for the hub. Use the resulting HTTPS `/agents/` URL. A different reverse
+proxy should likewise pass the configured prefix to the hub, keep the browser
+`Host` header, and forward WebSocket upgrades. No forwarded-prefix header is
+needed. The hub won't also serve at `/` in this configuration.
+
+After moving an existing console, sign in at the new path and update your
+bookmarks. Reinstall any old home-screen shortcut and re-enable notifications
+from the new path: its worker and push subscription are scoped to that mount.
+Chat history and user preferences stay in place.
 
 ### Access: who may see and talk to which agent
 

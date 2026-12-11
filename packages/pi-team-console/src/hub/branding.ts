@@ -19,9 +19,12 @@ export function logoHtml(name: string): string {
 	return `${words.length ? `${escapeHtml(words.join(" "))} ` : ""}<span>${escapeHtml(last)}</span>`;
 }
 
-/** Fills the `{{name}}` and `{{logo}}` placeholders of index.html. A page without them is returned unchanged. */
-export function renderIndex(html: string, name: string): string {
-	return html.replaceAll("{{logo}}", logoHtml(name)).replaceAll("{{name}}", escapeHtml(name));
+/** Fills the index template in one pass; inserted text must not become another placeholder. */
+export function renderIndex(html: string, name: string, mount = "/"): string {
+	return html.replace(/\{\{(name|logo|mount)\}\}/g, (_token, field: string) => {
+		if (field === "logo") return logoHtml(name);
+		return escapeHtml(field === "name" ? name : mount);
+	});
 }
 
 /** The web app manifest with this console's name. Returns undefined when the template is not valid JSON. */

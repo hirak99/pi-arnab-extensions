@@ -3,6 +3,7 @@ import { store, send, nameOf, agentLabel, selectedAgent, emit } from "./store.js
 import { esc, dur, fmtTime, renderInline, renderMarkdown } from "./render.js";
 import { jumpTo, onFeedShown } from "./feed.js";
 import { boardMarks } from "./board-marks.js";
+import { imagePath } from "./paths.js";
 
 // Cards re-render on every mark or state change; markdown and math are rendered once per text.
 const renderCache = new Map();
@@ -29,7 +30,7 @@ function card(m) {
 	const cls = m.kind === "flag" ? "flag" : m.kind === "highlight" ? "star" : "mark";
 	const icon = m.kind === "flag" ? "⚑" : m.kind === "highlight" ? "★" : "🔖";
 	const msg = store.messages.find((x) => x.id === m.messageId);
-	const thumb = msg?.role === "image" && msg.image ? `<img class="thumb" src="/api/image/${encodeURIComponent(msg.image.id)}" alt="">` : "";
+	const thumb = msg?.role === "image" && msg.image ? `<img class="thumb" src="${esc(imagePath(msg.image.id))}" alt="">` : "";
 	let when;
 	if (off) when = `${m.answered ? "answered" : m.kind === "flag" ? "reviewed" : "removed"} by ${esc(nameOf(m.clearedBy))}${m.clearedAt ? ` · ${esc(fmtTime(m.clearedAt))}` : ""}`;
 	else if (m.kind === "flag") when = `open ${esc(dur(m.at))}`;

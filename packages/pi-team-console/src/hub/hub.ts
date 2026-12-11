@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
@@ -38,6 +38,7 @@ import type {
 import { StatsRunner } from "./stats.ts";
 import type { RunSource } from "./stats.ts";
 import { renderIndex, renderManifest } from "./branding.ts";
+import { browserTarget } from "./mount.ts";
 import { scrubSecrets } from "./scrub.ts";
 import { PushInputError, PushService } from "./push.ts";
 import type { PushCategory } from "./push.ts";
@@ -86,7 +87,7 @@ export interface ConfigReload {
 	added: string[];
 	removed: string[];
 	passwordChanged: string[];
-	/** True when host, port or `secure` changed; those apply only after a restart. */
+	/** True when host, port, basePath or `secure` changed; those apply only after a restart. */
 	restartRequired: boolean;
 }
 
@@ -239,6 +240,8 @@ export class Hub {
 	readonly sessions: SessionStore;
 	private readonly options: HubOptions;
 	private readonly throttle: LoginThrottle;
+	private readonly mountRoot: string;
+	private readonly cookieName: string;
 	private readonly webRoot: string;
 	private readonly vendor: Record<string, string>;
 	private readonly fontsDir: string;
@@ -277,6 +280,11 @@ export class Hub {
 
 	constructor(options: HubOptions) {
 		this.options = options;
+		const basePath = options.config.server.basePath;
+		this.mountRoot = basePath === "/" ? "/" : `${basePath}/`;
+		// Keep existing root sessions compatible. A legacy root cookie also
+		// reaches prefixed URLs, so give the new scope an independent name.
+		this.cookieName = basePath === "/" ? COOKIE_NAME : `${COOKIE_NAME}_${createHash("sha256").update(basePath).digest("hex").slice(0, 16)}`;
 		this.stats = this.newStatsRunner();
 		this.throttle = options.throttle ?? new LoginThrottle();
 		this.store = new HubStore(options.paths, options.config.history.maxMessagesPerAgent);
@@ -333,6 +341,7 @@ export class Hub {
 		// retention window rather than guessing that an idle session was absent.
 		for (const key of Object.keys(this.store.knownAgents())) this.store.setDisconnected(key, now);
 		this.push = await PushService.open(this.options.paths.pushFile, {
+			scope: this.mountRoot,
 			...(this.options.pushSend ? { sender: this.options.pushSend } : {}),
 			...(this.options.pushHosts ? { hostSuffixes: this.options.pushHosts } : {}),
 		});
@@ -359,12 +368,14 @@ export class Hub {
 			});
 		});
 		this.httpServer.on("upgrade", (req, socket, head) => {
-			const token = parseCookies(req.headers.cookie)[COOKIE_NAME];
+			if (browserTarget(req.url, this.mountRoot)?.path !== "/ws") {
+				socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+				return;
+			}
+			const token = parseCookies(req.headers.cookie)[this.cookieName];
 			const user = this.authenticate(req);
-			const url = new URL(req.url ?? "/", "http://hub");
-			if (this.stopped || url.pathname !== "/ws" || !token || !user || !this.originOk(req, true)) {
-				socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-				socket.destroy();
+			if (this.stopped || !token || !user || !this.originOk(req, true)) {
+				socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
 				return;
 			}
 			this.browserWss?.handleUpgrade(req, socket, head, (ws) => this.onBrowserConnection(ws, user, token));
@@ -387,7 +398,7 @@ export class Hub {
 	 * Applies a re-read config without restarting: users (added, removed, changed
 	 * password or name) and the history size take effect immediately. A removed
 	 * user, or one whose password changed, is signed out everywhere. The listening
-	 * address and `secure` need a restart, so they are only reported. Changed
+	 * address, mount path, and `secure` need a restart, so they are only reported. Changed
 	 * `serverStats` sources take effect at once; readings start again from scratch.
 	 */
 	async reloadConfig(next: ConsoleConfig): Promise<ConfigReload> {
@@ -396,7 +407,8 @@ export class Hub {
 		const removed = Object.keys(previous.users).filter((id) => !next.users[id]);
 		const passwordChanged = Object.keys(next.users).filter((id) => previous.users[id] && previous.users[id]?.passwordHash !== next.users[id]?.passwordHash);
 		const restartRequired =
-			previous.server.host !== next.server.host || previous.server.port !== next.server.port || previous.server.secure !== next.server.secure;
+			previous.server.host !== next.server.host || previous.server.port !== next.server.port ||
+			previous.server.basePath !== next.server.basePath || previous.server.secure !== next.server.secure;
 		this.options.config = {
 			...next,
 			// Keep the running listener settings so behaviour matches what is actually bound.
@@ -645,7 +657,7 @@ export class Hub {
 	}
 
 	private authenticate(req: IncomingMessage): UserInfo | undefined {
-		const token = parseCookies(req.headers.cookie)[COOKIE_NAME];
+		const token = parseCookies(req.headers.cookie)[this.cookieName];
 		const id = this.sessions.get(token);
 		const user = id ? this.options.config.users[id] : undefined;
 		return id && user ? { id, displayName: user.displayName } : undefined;
@@ -653,17 +665,24 @@ export class Hub {
 
 	private sessionCookie(token: string, maxAgeSeconds: number): string {
 		const secure = this.options.config.server.secure ? "; Secure" : "";
-		return `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}${secure}`;
+		return `${this.cookieName}=${token}; HttpOnly; SameSite=Strict; Path=${this.mountRoot}; Max-Age=${maxAgeSeconds}${secure}`;
 	}
 
 	private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
-		const url = new URL(req.url ?? "/", "http://hub");
-		const path = url.pathname;
+		const target = browserTarget(req.url, this.mountRoot);
+		if (!target) return this.json(res, 404, { error: "Not found" });
+		if (target.redirect) {
+			if (req.method !== "GET" && req.method !== "HEAD") return this.json(res, 404, { error: "Not found" });
+			res.writeHead(308, { ...SECURITY_HEADERS, Location: target.redirect, "Cache-Control": "no-store" });
+			res.end();
+			return;
+		}
+		const { path } = target;
 
 		if (path === "/api/login" && req.method === "POST") return this.login(req, res);
 		if (path === "/api/logout" && req.method === "POST") {
 			if (!this.originOk(req, false)) return this.json(res, 403, { error: "Bad origin" });
-			const token = parseCookies(req.headers.cookie)[COOKIE_NAME];
+			const token = parseCookies(req.headers.cookie)[this.cookieName];
 			const destroyed = this.sessions.destroy(token);
 			for (const browser of this.browsers) if (browser.sessionToken === token) browser.ws.close(4003, "signed out");
 			await destroyed;
@@ -801,7 +820,7 @@ export class Hub {
 			}
 		}
 		if (file && bytes && file === join(this.webRoot, "index.html")) {
-			bytes = Buffer.from(renderIndex(bytes.toString("utf8"), this.options.config.server.name), "utf8");
+			bytes = Buffer.from(renderIndex(bytes.toString("utf8"), this.options.config.server.name, this.mountRoot), "utf8");
 		} else if (file && bytes && file === join(this.webRoot, "manifest.webmanifest")) {
 			const manifest = renderManifest(bytes.toString("utf8"), this.options.config.server.name);
 			bytes = manifest === undefined ? undefined : Buffer.from(manifest, "utf8");

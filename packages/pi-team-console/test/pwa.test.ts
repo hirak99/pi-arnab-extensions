@@ -18,17 +18,21 @@ interface Shown {
 const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 /** Runs web/sw.js in a stand-in worker scope and returns its handlers and what it did. */
-async function worker(windows: Array<{ visibilityState: string; focus: () => Promise<void>; postMessage: (m: unknown) => void }> = []) {
+async function worker(windows: Array<{ url?: string; visibilityState: string; focus: () => Promise<void>; postMessage: (m: unknown) => void }> = [], scope = "https://fixture.invalid/") {
 	const handlers: Record<string, (event: any) => void> = {};
 	const shown: Shown[] = [];
 	const opened: string[] = [];
 	const self = {
 		addEventListener: (type: string, fn: (event: any) => void) => void (handlers[type] = fn),
 		skipWaiting: () => undefined,
-		clients: { claim: async () => undefined, matchAll: async () => windows, openWindow: async (url: string) => void opened.push(url) },
-		registration: { showNotification: async (title: string, options: Record<string, any>) => void shown.push({ title, options: plain(options) }) },
+		clients: {
+			claim: async () => undefined,
+			matchAll: async () => windows.map((window) => ({ ...window, url: window.url ?? scope })),
+			openWindow: async (url: string) => void opened.push(url),
+		},
+		registration: { scope, showNotification: async (title: string, options: Record<string, any>) => void shown.push({ title, options: plain(options) }) },
 	};
-	runInNewContext(await readFile(join(WEB, "sw.js"), "utf8"), { self });
+	runInNewContext(await readFile(join(WEB, "sw.js"), "utf8"), { self, URL });
 	const waited: Promise<unknown>[] = [];
 	const push = async (data: unknown) => {
 		await handlers.push?.({ data: data === undefined ? null : { json: () => (typeof data === "string" ? JSON.parse(data) : data) }, waitUntil: (p: Promise<unknown>) => void waited.push(p) });
@@ -50,7 +54,7 @@ test("the service worker shows the notification the hub sends, with the agent to
 	await w.push(GOOD);
 	assert.equal(w.shown.length, 1);
 	assert.equal(w.shown[0]?.title, "Review needed");
-	assert.deepEqual(w.shown[0]?.options, { body: "ML Engineer 1", tag: "review-k", icon: "/icon-192.png", silent: false, data: { agentKey: GOOD.agentKey } });
+	assert.deepEqual(w.shown[0]?.options, { body: "ML Engineer 1", tag: "review-k", icon: "https://fixture.invalid/icon-192.png", silent: false, data: { agentKey: GOOD.agentKey } });
 });
 
 test("the silent flag from the hub is passed on, and only when it is exactly true", async () => {
@@ -93,13 +97,37 @@ test("tapping brings the open console forward and tells it which agent, or opens
 	await closedApp.click({ agentKey: GOOD.agentKey });
 	await closedApp.click({ agentKey: "a b&c" });
 	await closedApp.click({});
-	assert.deepEqual(closedApp.opened, [`/?agent=${GOOD.agentKey}`, "/?agent=a%20b%26c", "/"]);
+	assert.deepEqual(closedApp.opened, [`https://fixture.invalid/?agent=${GOOD.agentKey}`, "https://fixture.invalid/?agent=a%20b%26c", "https://fixture.invalid/"]);
+});
+
+test("a mounted worker ignores other windows and opens only its own scope", async () => {
+	const scope = "https://fixture.invalid/tools/agents/";
+	const focus: string[] = [];
+	const windowAt = (url: string) => ({ url, visibilityState: "visible", focus: async () => void focus.push(url), postMessage: () => undefined });
+	const other = [windowAt("https://fixture.invalid/"), windowAt("https://fixture.invalid/tools/agents-unrelated/index.html")];
+	const mounted = await worker(other, scope);
+	await mounted.push(GOOD);
+	assert.equal(mounted.shown[0]?.options.icon, `${scope}icon-192.png`);
+	await mounted.click({ agentKey: GOOD.agentKey });
+	assert.deepEqual(mounted.opened, [`${scope}?agent=${GOOD.agentKey}`]);
+	assert.deepEqual(focus, []);
+	const index = `${scope}index.html`;
+	const open = await worker([...other, windowAt(index)], scope);
+	await open.push(GOOD);
+	assert.equal(open.shown.length, 0);
+	await open.click({ agentKey: GOOD.agentKey });
+	assert.deepEqual(focus, [index]);
 });
 
 test("the manifest is valid and every icon it names exists at the size it claims", async () => {
 	const manifest = JSON.parse(await readFile(join(WEB, "manifest.webmanifest"), "utf8"));
 	assert.equal(manifest.display, "standalone");
-	assert.equal(manifest.start_url, "/");
+	for (const mount of ["https://fixture.invalid/", "https://fixture.invalid/tools/agents/"]) {
+		const url = new URL("manifest.webmanifest", mount);
+		assert.equal(new URL(manifest.start_url, url).href, mount);
+		assert.equal(new URL(manifest.scope, url).href, mount);
+		for (const icon of manifest.icons) assert.ok(new URL(icon.src, url).href.startsWith(mount));
+	}
 	assert.match(manifest.theme_color, /^#[0-9a-f]{6}$/i);
 	for (const icon of manifest.icons as Array<{ src: string; sizes: string; type: string }>) {
 		const bytes = await readFile(join(WEB, icon.src));
@@ -113,7 +141,7 @@ test("the manifest is valid and every icon it names exists at the size it claims
 	const apple = await readFile(join(WEB, "apple-touch-icon.png"));
 	assert.equal(apple.readUInt32BE(16), 180);
 	const html = await readFile(join(WEB, "index.html"), "utf8");
-	for (const needle of ['rel="manifest" href="/manifest.webmanifest"', 'rel="apple-touch-icon"', 'name="theme-color"']) assert.ok(html.includes(needle), needle);
+	for (const needle of ['rel="manifest" href="{{mount}}manifest.webmanifest"', 'rel="apple-touch-icon"', 'name="theme-color"']) assert.ok(html.includes(needle), needle);
 });
 
 test("the hub serves the worker, manifest and icons with the right types and without caching", async () => {

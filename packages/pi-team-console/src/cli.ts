@@ -138,7 +138,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 				}
 				const hub = new Hub({ config, paths, registry: teamRegistrySource() });
 				await hub.start();
-				io.out(`pi-team-console listening on http://${config.server.host}:${hub.port}/ (agents connect via ${hub.socketPath})\n`);
+				const mount = config.server.basePath === "/" ? "/" : `${config.server.basePath}/`;
+				io.out(`pi-team-console listening on http://${config.server.host}:${hub.port}${mount} (agents connect via ${hub.socketPath})\n`);
 				const reload = async (): Promise<void> => {
 					try {
 						const result = await hub.reloadConfig(await loadConfig(paths.config));
@@ -148,7 +149,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 							result.passwordChanged.length ? `new password for ${result.passwordChanged.join(", ")} (signed out)` : "",
 						].filter(Boolean);
 						io.out(`Config reloaded${parts.length ? `: ${parts.join("; ")}` : ""}.\n`);
-						if (result.restartRequired) io.err("server.host, server.port or server.secure changed; restart the hub to apply them.\n");
+						if (result.restartRequired) io.err("server.host, server.port, server.basePath or server.secure changed; restart the hub to apply them.\n");
 					} catch (error) {
 						io.err(`Config reload failed, keeping the previous config: ${error instanceof Error ? error.message : String(error)}\n`);
 					}

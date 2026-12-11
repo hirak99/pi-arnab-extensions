@@ -25,6 +25,8 @@ export interface PushSubscriptionRecord {
 	endpoint: string;
 	keys: PushKeys;
 	createdAt: string;
+	/** The console mount where the service worker registered. Old entries are for root. */
+	scope?: string;
 }
 
 export interface Vapid {
@@ -95,16 +97,18 @@ export class PushService {
 	private readonly state: PersistedPush;
 	private readonly sender: PushSender;
 	private readonly hostSuffixes: readonly string[];
+	private readonly scope: string;
 	private writing: Promise<void> = Promise.resolve();
 
-	private constructor(file: string, state: PersistedPush, sender: PushSender, hostSuffixes: readonly string[]) {
+	private constructor(file: string, state: PersistedPush, sender: PushSender, hostSuffixes: readonly string[], scope: string) {
 		this.file = file;
 		this.state = state;
 		this.sender = sender;
 		this.hostSuffixes = hostSuffixes;
+		this.scope = scope;
 	}
 
-	static async open(file: string, options: { sender?: PushSender; hostSuffixes?: readonly string[] } = {}): Promise<PushService> {
+	static async open(file: string, options: { sender?: PushSender; hostSuffixes?: readonly string[]; scope?: string } = {}): Promise<PushService> {
 		let state: PersistedPush | undefined;
 		try {
 			const raw = JSON.parse(await readFile(file, "utf8")) as Partial<PersistedPush>;
@@ -120,7 +124,7 @@ export class PushService {
 		}
 		const fresh = !state;
 		state ??= { vapid: webpush.generateVAPIDKeys(), subscriptions: {} };
-		const service = new PushService(file, state, options.sender ?? defaultSender, options.hostSuffixes ?? PUSH_HOST_SUFFIXES);
+		const service = new PushService(file, state, options.sender ?? defaultSender, options.hostSuffixes ?? PUSH_HOST_SUFFIXES, options.scope ?? "/");
 		if (fresh) await service.save();
 		return service;
 	}
@@ -151,8 +155,12 @@ export class PushService {
 		return this.prefs(user);
 	}
 
+	private subscriptionsAtMount(user: string): PushSubscriptionRecord[] {
+		return (this.state.subscriptions[user] ?? []).filter((entry) => (entry.scope ?? "/") === this.scope);
+	}
+
 	count(user: string): number {
-		return this.state.subscriptions[user]?.length ?? 0;
+		return this.subscriptionsAtMount(user).length;
 	}
 
 	/** Adds (or moves) a subscription to a user. The newest five per user are kept. */
@@ -160,7 +168,7 @@ export class PushService {
 		const sub = parseSubscription(raw, this.hostSuffixes);
 		this.dropEndpoint(sub.endpoint);
 		const list = this.state.subscriptions[user] ?? [];
-		list.push({ ...sub, createdAt: new Date().toISOString() });
+		list.push({ ...sub, createdAt: new Date().toISOString(), ...(this.scope === "/" ? {} : { scope: this.scope }) });
 		this.state.subscriptions[user] = list.slice(-MAX_SUBSCRIPTIONS_PER_USER);
 		await this.save();
 	}
@@ -193,7 +201,7 @@ export class PushService {
 		const vapid: Vapid = { subject, ...this.state.vapid };
 		let sent = 0;
 		let removed = 0;
-		for (const entry of [...(this.state.subscriptions[user] ?? [])]) {
+		for (const entry of this.subscriptionsAtMount(user)) {
 			try {
 				const accepted = await this.sender({ endpoint: entry.endpoint, keys: entry.keys }, payload, vapid);
 				sent += 1;

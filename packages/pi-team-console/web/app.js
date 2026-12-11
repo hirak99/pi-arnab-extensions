@@ -14,6 +14,7 @@ import { initStats, renderStatsBar } from "./stats.js";
 import { initRunning, renderRunlist, KINDS, countText, titleFor, waitingText, inputWaitText, itemsOf } from "./running.js";
 import { subagentCountText } from "./subagent-models.js";
 import { createSessionControls } from "./session-controls.js";
+import { appUrl, websocketUrl } from "./paths.js";
 
 const $ = (id) => document.getElementById(id);
 const sessionControls = createSessionControls((key) => requestAgent(key, "start"));
@@ -143,9 +144,14 @@ function resetSessionControls() {
 }
 {
 	const fromUrl = new URLSearchParams(location.search).get("agent");
+	const basePath = appUrl("./").pathname;
+	// Some proxies serve the mounted page without redirecting its slashless browser URL.
+	const slashless = `${location.pathname}/` === basePath;
 	if (fromUrl) {
-		history.replaceState(null, "", location.pathname);
+		history.replaceState(null, "", slashless ? basePath : location.pathname);
 		requestAgent(fromUrl);
+	} else if (slashless) {
+		history.replaceState(history.state, "", `${basePath}${location.search}${location.hash}`);
 	}
 }
 
@@ -267,7 +273,7 @@ let active = false;
 
 function connect() {
 	clearTimeout(timer);
-	const socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws`);
+	const socket = new WebSocket(websocketUrl());
 	ws = socket;
 	setSocket(socket);
 	socket.onopen = () => {
@@ -295,7 +301,7 @@ function connect() {
 		renderStatus();
 		$("banner").hidden = false;
 		// A failed upgrade is usually an expired session: check before retrying blindly.
-		const res = await fetch("/api/me").catch(() => null);
+		const res = await fetch(appUrl("api/me")).catch(() => null);
 		if (!active || socket !== ws) return;
 		if (res && res.status === 401) return showLogin();
 		const delay = Math.min(15000, 1000 * 1.7 ** attempt++) + Math.random() * 400;
@@ -344,7 +350,7 @@ async function login(e) {
 	const err = $("loginerr");
 	err.textContent = "";
 	try {
-		const res = await fetch("/api/login", {
+		const res = await fetch(appUrl("api/login"), {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ user: $("lu").value.trim(), password: $("lp").value }),
@@ -363,7 +369,7 @@ async function logout() {
 	resetSessionControls();
 	renderStatus();
 	await pushOffForSignOut();
-	await fetch("/api/logout", { method: "POST" }).catch(() => {});
+	await fetch(appUrl("api/logout"), { method: "POST" }).catch(() => {});
 	showLogin();
 }
 
@@ -419,6 +425,6 @@ $("logout").addEventListener("click", (e) => {
 	logout();
 });
 
-fetch("/api/me")
+fetch(appUrl("api/me"))
 	.then(async (res) => (res.ok ? showApp((await res.json()).user) : showLogin()))
 	.catch(showLogin);
