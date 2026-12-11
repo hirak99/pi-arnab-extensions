@@ -52,7 +52,7 @@ const MAX_JSON_BODY = 4096;
 const MAX_TEXT_CHARS = 20_000;
 const MAX_BRIDGE_PAYLOAD = 16 * 1024 * 1024;
 const HEARTBEAT_MS = 20_000;
-const HISTORY_PAGE = 200;
+const INITIAL_HISTORY_PAGE = 50;
 const PRUNE_INTERVAL_MS = 10 * 60 * 1000;
 const OLDER_PAGE = 100;
 const MODEL_REQUEST_TIMEOUT_MS = 12_000;
@@ -1715,7 +1715,7 @@ export class Hub {
 				const key = keyOf(message.agentKey);
 				if (!key || !this.canSee(user.id, key)) return fail("Unknown agent");
 				browser.openKey = key;
-				const { messages, hasMore } = await this.store.tail(key, HISTORY_PAGE);
+				const { messages, hasMore } = await this.store.tail(key, INITIAL_HISTORY_PAGE);
 				if (!this.browserAuthenticated(browser) || browser.openKey !== key || !this.canSee(user.id, key)) return;
 				this.send(browser.ws, { type: "history", agentKey: key, messages, marks: this.store.marksFor(key, user.id), hasMore });
 				return;

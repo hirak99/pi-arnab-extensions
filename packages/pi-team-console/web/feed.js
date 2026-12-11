@@ -117,7 +117,7 @@ function botHtml(m, marks, newestId) {
 	const head = `<div class="msg bot ${cls}${store.shownMsg === m.id ? " show" : ""}" data-mid="${esc(m.id)}"><span class="avatar bot">🤖</span><div>` + whoHtml(name, m, marks) + addrHtml(marks);
 	if (m.role === "image") {
 		const src = esc(imagePath(m.image?.id ?? ""));
-		const figure = `<figure><img src="${src}" alt="${esc(m.text)}" data-full="${src}">${m.text ? `<figcaption>${esc(m.text)}</figcaption>` : ""}</figure>`;
+		const figure = `<figure><img src="${src}" loading="lazy" decoding="async" alt="${esc(m.text)}" data-full="${src}">${m.text ? `<figcaption>${esc(m.text)}</figcaption>` : ""}</figure>`;
 		return head + (cls ? `<div class="bubble">${taglineHtml(marks)}${figure}</div>` : figure) + actionsHtml(marks, true, false) + "</div></div>";
 	}
 	const foldable = !flagSet && !marks.highlight && m.id !== newestId;

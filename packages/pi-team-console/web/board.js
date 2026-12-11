@@ -30,7 +30,7 @@ function card(m) {
 	const cls = m.kind === "flag" ? "flag" : m.kind === "highlight" ? "star" : "mark";
 	const icon = m.kind === "flag" ? "⚑" : m.kind === "highlight" ? "★" : "🔖";
 	const msg = store.messages.find((x) => x.id === m.messageId);
-	const thumb = msg?.role === "image" && msg.image ? `<img class="thumb" src="${esc(imagePath(msg.image.id))}" alt="">` : "";
+	const thumb = msg?.role === "image" && msg.image ? `<img class="thumb" src="${esc(imagePath(msg.image.id))}" loading="lazy" decoding="async" alt="">` : "";
 	let when;
 	if (off) when = `${m.answered ? "answered" : m.kind === "flag" ? "reviewed" : "removed"} by ${esc(nameOf(m.clearedBy))}${m.clearedAt ? ` · ${esc(fmtTime(m.clearedAt))}` : ""}`;
 	else if (m.kind === "flag") when = `open ${esc(dur(m.at))}`;

@@ -333,6 +333,40 @@ test("unread counts follow each user's read cursor; pins and aliases persist acr
 	}
 });
 
+test("opening loads 50 history entries including tool chips, then pages backwards by 100 without gaps", async () => {
+	const fx = await fixture();
+	try {
+		fx.hub.store.setMaxMessages(1000);
+		for (let seq = 1; seq <= 175; seq++) {
+			await fx.hub.store.appendMessage(KEY, { role: seq >= 126 && seq < 175 ? "tool" : "assistant", text: `entry ${seq}` });
+		}
+		const browser = await openBrowser(fx, (await login(fx)).cookie ?? "");
+		const history = (m: HubToBrowser) => m.type === "history" && m.agentKey === KEY;
+		const firstReply = browser.next(history);
+		browser.send({ type: "open", agentKey: KEY });
+		const first = await firstReply;
+		assert.ok(first.type === "history");
+		assert.equal(first.messages.length, 50);
+		assert.equal(first.messages.filter((msg) => msg.role === "tool").length, 49);
+		assert.equal(first.hasMore, true);
+
+		const olderReply = browser.next(history);
+		browser.send({ type: "older", agentKey: KEY, beforeSeq: first.messages[0]?.seq });
+		const older = await olderReply;
+		assert.ok(older.type === "history" && older.older && older.hasMore);
+		assert.equal(older.messages.length, 100);
+
+		const remainingReply = browser.next(history);
+		browser.send({ type: "older", agentKey: KEY, beforeSeq: older.messages[0]?.seq });
+		const remaining = await remainingReply;
+		assert.ok(remaining.type === "history" && remaining.older && !remaining.hasMore);
+		assert.deepEqual([...remaining.messages, ...older.messages, ...first.messages].map((msg) => msg.seq),
+			Array.from({ length: 175 }, (_, index) => index + 1));
+	} finally {
+		await fx.cleanup();
+	}
+});
+
 test("history paginates, is trimmed to the configured maximum, and survives torn lines", async () => {
 	let fx = await fixture();
 	try {
