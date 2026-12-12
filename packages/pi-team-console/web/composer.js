@@ -26,6 +26,13 @@ function renderMenu() {
 	menu.innerHTML = menuItems
 		.map((c, i) => `<div class="cmd${i === menuIndex ? " sel" : ""}" data-i="${i}"><b>${esc(c.name)}${c.args ? ` ${esc(c.args)}` : ""}</b><span>${esc(c.help)}</span></div>`)
 		.join("");
+	// On a short (keyboard-open) viewport, scroll the menu, not the page.
+	if (menu.scrollHeight > menu.clientHeight) {
+		const row = menu.children[menuIndex];
+		const bottom = row.offsetTop + row.offsetHeight;
+		if (row.offsetTop < menu.scrollTop) menu.scrollTop = row.offsetTop;
+		else if (bottom > menu.scrollTop + menu.clientHeight) menu.scrollTop = bottom - menu.clientHeight;
+	}
 }
 
 function pick(i) {

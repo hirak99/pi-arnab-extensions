@@ -335,9 +335,10 @@ button:disabled { opacity:.45; cursor:not-allowed; }
 .hint { font-size:12px; color:var(--muted); padding:0 20px 10px; background:var(--panel); }
 kbd { background:var(--panel2); border:1px solid var(--line); border-radius:4px; padding:0 5px; font:12px ui-monospace,monospace; }
 .cmdmenu { position:absolute; left:20px; right:20px; bottom:100%; margin-bottom:4px; background:var(--panel2); border:1px solid var(--line); border-radius:10px; overflow:hidden; z-index:10; box-shadow:0 -6px 18px rgba(0,0,0,.35); max-width:560px; }
-.cmd { display:flex; gap:12px; padding:7px 12px; cursor:pointer; align-items:baseline; }
-.cmd b { font:13px ui-monospace,monospace; color:var(--accent); white-space:nowrap; }
-.cmd span { color:var(--muted); font-size:13px; }
+.cmd { display:flex; flex-wrap:wrap; gap:2px 12px; padding:7px 12px; cursor:pointer; align-items:baseline; }
+.cmd b { font:13px ui-monospace,monospace; color:var(--accent); max-width:100%; overflow-wrap:anywhere; }
+/* Put help on its own line rather than squeezing it beside long arguments. */
+.cmd span { flex:1 1 11rem; min-width:0; color:var(--muted); font-size:13px; overflow-wrap:anywhere; }
 .cmd.sel, .cmd:hover { background:var(--accent-bg); }
 
 /* board */
@@ -388,7 +389,7 @@ kbd { background:var(--panel2); border:1px solid var(--line); border-radius:4px;
   .terminal-keypad { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); }
   .terminal-keypad button { min-height:44px; padding-inline:3px; }
   .terminal-form textarea { font-size:16px; }
-  .cmdmenu { left:12px; right:12px; }
+  .cmdmenu { left:12px; right:12px; max-height:min(25rem, calc(var(--app-h, 100dvh) * .55)); overflow-y:auto; overscroll-behavior:contain; }
   .me .name { display:none; }
   /* One chip on a phone: the first pinned source, in your configured order. The panel still shows everything. */
   .statsbar .schip:not(.keep) { display:none; } .statsbar .schip .sbar { width:26px; }
