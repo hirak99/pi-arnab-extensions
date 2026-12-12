@@ -2,6 +2,7 @@ import { WebSocket } from "ws";
 
 import { PROTOCOL_VERSION } from "../protocol.ts";
 import type { AgentStatus, BridgeToHub, HubToBridge, ModelRequest, PromptFromWeb } from "../protocol.ts";
+import type { TmuxHint } from "../tmux.ts";
 
 type Reply = Extract<HubToBridge, { type: "flagResult" | "usersResult" }>;
 type RequestFrame = Extract<BridgeToHub, { type: "flag" | "listUsers" }>;
@@ -18,6 +19,7 @@ export interface BridgeClientOptions {
 	status: () => AgentStatus;
 	ephemeral?: true;
 	scratch?: true;
+	tmux?: TmuxHint;
 	onPrompt: (prompt: PromptFromWeb) => void;
 	onModelRequest?: (request: ModelRequest) => void;
 	onSessionClose?: (requestId: string, expiresAt: number, current: () => boolean) => void;
@@ -134,6 +136,7 @@ export class BridgeClient {
 					pid: process.pid,
 					status: this.options.status(),
 					...(this.options.ephemeral ? { ephemeral: true, ...(this.options.scratch ? { scratch: true } : {}) } : {}),
+					...(this.options.tmux ? { tmux: this.options.tmux } : {}),
 				} satisfies BridgeToHub),
 			);
 		});

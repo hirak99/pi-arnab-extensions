@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 
 import { parseAccess } from "../src/access.ts";
 import { DEFAULT_CONFIG } from "../src/config.ts";
-import { ScratchTerminal, tmuxTerminal, type TerminalTransport } from "../src/hub/scratch-terminal.ts";
+import { TerminalViews, tmuxTerminal, type TerminalTransport } from "../src/hub/scratch-terminal.ts";
 import type { HubToBrowser } from "../src/protocol.ts";
 import { agentOf, agentsMsg, fixture, KEY, KEY2, login, openBridge, openBrowser, type Client } from "./helpers.ts";
 
@@ -174,7 +174,7 @@ test("an account cannot monopolize view slots, and keyboard leases expire withou
 	let time = 0;
 	const messages: Array<{ peer: number; message: HubToBrowser }> = [];
 	const ready = latch();
-	const terminal = new ScratchTerminal<number>({ capture: async () => screen, input: async () => {} }, (peer, message) => {
+	const terminal = new TerminalViews<number>({ capture: async () => screen, input: async () => {} }, (peer, message) => {
 		messages.push({ peer, message });
 		if (peer === 6 && message.type === "terminalScreen") ready.release();
 	}, () => time);

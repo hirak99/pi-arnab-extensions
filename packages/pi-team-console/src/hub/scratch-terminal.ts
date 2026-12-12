@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 
 import { TERMINAL_KEYS, TERMINAL_TEXT_MAX_BYTES } from "../protocol.ts";
 import type { TerminalKey, TerminalRequest, TerminalUpdate } from "../protocol.ts";
+import { checkTmuxPane, tmuxPaneChecks, type VerifiedTmuxPane } from "./tmux-pane.ts";
 
 const run = promisify(execFile);
 const KEYS = new Set<string>(TERMINAL_KEYS);
@@ -24,18 +25,20 @@ const CONTROL_REQUESTS_PER_SECOND = 4;
 const CONTROL_BURST = 8;
 const KEYBOARD_IDLE_MS = 90_000;
 
-export interface ScratchPane {
+export interface TerminalPane {
 	agentKey: string;
 	pid: number;
 	tmuxPath: string;
 	socket: string;
+	/** Absent only for legacy Scratch bridges on the hub-owned dedicated server. */
+	verified?: VerifiedTmuxPane;
 }
 
 type Input = { key: TerminalKey } | { text: string };
 
 export interface TerminalTransport {
-	capture: (pane: ScratchPane, allowed: () => boolean) => Promise<string>;
-	input: (pane: ScratchPane, input: Input, allowed: () => boolean, signal: AbortSignal) => Promise<void>;
+	capture: (pane: TerminalPane, allowed: () => boolean) => Promise<string>;
+	input: (pane: TerminalPane, input: Input, allowed: () => boolean, signal: AbortSignal) => Promise<void>;
 }
 
 export function isScratchId(key: unknown): key is string {
@@ -53,26 +56,40 @@ function parseInput(request: TerminalRequest): Input | undefined {
 	return undefined;
 }
 
-async function paneCommand(pane: ScratchPane, command: (target: string) => string, allowed: () => boolean, signal?: AbortSignal): Promise<string> {
-	const { agentKey, pid, tmuxPath, socket } = pane;
-	if (!isScratchId(agentKey) || !Number.isSafeInteger(pid) || pid <= 1 || !isAbsolute(socket) || !isAbsolute(tmuxPath)) throw new Error();
-	const info = await lstat(socket);
-	if (!info.isSocket() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) throw new Error();
-	const name = `pi-${agentKey}`;
-	const target = `=${name}:`;
-	// Check inside tmux, in the same command as the operation: a renamed,
-	// split, replaced or dead pane must not be mistaken for this Pi process.
-	const checks = [["session_name", name], ["session_windows", "1"], ["window_panes", "1"], ["pane_pid", String(pid)], ["pane_dead", "0"]];
+async function paneCommand(pane: TerminalPane, command: (target: string) => string, allowed: () => boolean, signal?: AbortSignal): Promise<string> {
+	const { agentKey, pid, tmuxPath, socket, verified } = pane;
+	if (!Number.isSafeInteger(pid) || pid <= 1 || !isAbsolute(socket) || !isAbsolute(tmuxPath) || !allowed()) throw new Error();
+	let target: string;
+	let checks: ReadonlyArray<readonly [string, string]>;
+	if (verified) {
+		if (socket !== verified.socket) throw new Error();
+		await checkTmuxPane(verified, pid);
+		target = verified.paneId;
+		checks = tmuxPaneChecks(verified);
+	} else {
+		if (!isScratchId(agentKey)) throw new Error();
+		const info = await lstat(socket);
+		if (!info.isSocket() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) throw new Error();
+		const name = `pi-${agentKey}`;
+		target = `=${name}:`;
+		checks = [["session_name", name], ["session_windows", "1"], ["window_panes", "1"], ["pane_pid", String(pid)], ["pane_dead", "0"]];
+	}
+	// Recheck pane identity inside tmux as part of the conditional operation.
 	const matches = checks.map(([key, value]) => `#{==:#{${key}},${value}}`).reduce((a, b) => `#{&&:${a},${b}}`);
 	if (!allowed() || signal?.aborted) throw new Error();
 	const { stdout } = await run(tmuxPath, ["-S", socket, "if-shell", "-F", "-t", target, matches,
 		command(target), `display-message -p ${NO_PANE}`], { ...TMUX_OPTIONS, signal });
-	if (stdout === `${NO_PANE}\n`) throw new Error();
+	if (stdout.includes(NO_PANE)) throw new Error();
 	return stdout;
 }
 
 export const tmuxTerminal: TerminalTransport = {
-	capture: (pane, allowed) => paneCommand(pane, (target) => `capture-pane -p -t ${target}`, allowed),
+	capture: async (pane, allowed) => {
+		const text = await paneCommand(pane, (target) => `capture-pane -p -t ${target}`, allowed);
+		// Never return a shell screen if Pi left the foreground during capture.
+		if (pane.verified) await checkTmuxPane(pane.verified, pane.pid);
+		return text;
+	},
 	input: async (pane, input, allowed, signal) => {
 		// Only fixed names or hexadecimal bytes enter the tmux command parser.
 		// No shell, browser-supplied flags, or control/escape bytes from text.
@@ -86,7 +103,7 @@ export const tmuxTerminal: TerminalTransport = {
 interface View<Peer> {
 	peer: Peer;
 	user: string;
-	pane: ScratchPane;
+	pane: TerminalPane;
 	requestId: string;
 	allowed: () => boolean;
 	ready: boolean;
@@ -100,7 +117,7 @@ interface View<Peer> {
 type Budget<Peer> = Map<Peer, { credits: number; at: number }>;
 
 /** On-demand, top-level scratch screen snapshots. Nothing here is logged or persisted. */
-export class ScratchTerminal<Peer> {
+export class TerminalViews<Peer> {
 	private readonly views = new Map<Peer, View<Peer>>();
 	private readonly inputBudget: Budget<Peer> = new Map();
 	private readonly controlBudget: Budget<Peer> = new Map();
@@ -122,7 +139,7 @@ export class ScratchTerminal<Peer> {
 		return this.spend(this.controlBudget, peer, CONTROL_REQUESTS_PER_SECOND, CONTROL_BURST);
 	}
 
-	open(peer: Peer, user: string, pane: ScratchPane, requestId: string, allowed: () => boolean): boolean {
+	open(peer: Peer, user: string, pane: TerminalPane, requestId: string, allowed: () => boolean): boolean {
 		const current = this.views.get(peer);
 		if (current?.requestId === requestId && current.pane.agentKey === pane.agentKey) return true;
 		this.close(peer);
@@ -283,7 +300,7 @@ export class ScratchTerminal<Peer> {
 					text = await this.transport.capture(group[0]!.pane, () => group.some((view) => this.valid(view)));
 					if (Buffer.byteLength(text) > SCREEN_LIMIT) throw new Error();
 				} catch {
-					for (const view of group) if (this.views.get(view.peer) === view) this.close(view.peer, "The Scratch pane could not be reached safely.");
+					for (const view of group) if (this.views.get(view.peer) === view) this.close(view.peer, "The Pi pane could not be reached safely.");
 					return;
 				}
 				const digest = createHash("sha256").update(text).digest("base64");

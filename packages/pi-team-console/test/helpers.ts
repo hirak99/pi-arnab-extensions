@@ -15,6 +15,7 @@ import { Hub } from "../src/hub/hub.ts";
 import type { HubOptions } from "../src/hub/hub.ts";
 import type { RegistryAgent } from "../src/hub/registry.ts";
 import type { AgentSummary, BridgeToHub, ChatMessage, HubToBridge, HubToBrowser, Mark } from "../src/protocol.ts";
+import type { TmuxHint } from "../src/tmux.ts";
 
 export const KEY = "01a1f90a-e00b-7786-a298-913dc193fece";
 export const KEY2 = "01a22b9a-1c37-7686-b211-f2fbc46295e0";
@@ -173,7 +174,7 @@ export async function openBridge(
 	fx: Fixture,
 	key = KEY,
 	status: Record<string, unknown> = { busy: false },
-	options: { ephemeral?: true; scratch?: true; cwd?: string } = {},
+	options: { ephemeral?: true; scratch?: true; cwd?: string; pid?: number; tmux?: TmuxHint } = {},
 ): Promise<Client<HubToBridge>> {
 	const ws = new WebSocket(`ws+unix://${fx.hub.socketPath}:/agent`);
 	const client = new Client<HubToBridge>(ws);

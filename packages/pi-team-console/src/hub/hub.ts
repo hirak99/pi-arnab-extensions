@@ -48,7 +48,9 @@ import type { PushSender } from "./push.ts";
 import { HubStore, STALE_AGENT_TTL_MS, cardPreviewOf, isValidAgentKey, previewOf, replyExcerpt, type KnownAgent } from "./store.ts";
 import type { RegistryAgent, RegistrySource } from "./registry.ts";
 import { launchSession, SessionLaunchError } from "./session-launcher.ts";
-import { isScratchId, ScratchTerminal, tmuxTerminal, type TerminalTransport } from "./scratch-terminal.ts";
+import { parseTmuxHint } from "../tmux.ts";
+import { isScratchId, TerminalViews, tmuxTerminal, type TerminalTransport } from "./scratch-terminal.ts";
+import { resolveTmuxPane, type VerifiedTmuxPane } from "./tmux-pane.ts";
 
 const COOKIE_NAME = "pi_web_session";
 const MAX_JSON_BODY = 4096;
@@ -128,6 +130,7 @@ interface LiveAgent {
 	connectedAt: string;
 	ephemeral?: true;
 	scratch?: true;
+	tmux?: { pane: VerifiedTmuxPane; tmuxPath: string };
 	idleSince?: string;
 	alive: boolean;
 }
@@ -255,7 +258,7 @@ export class Hub {
 	private registrySignature = "";
 	private live = new Map<string, LiveAgent>();
 	private browsers = new Set<BrowserConn>();
-	private readonly terminal: ScratchTerminal<BrowserConn>;
+	private readonly terminal: TerminalViews<BrowserConn>;
 	private pendingModels = new Map<string, PendingModelRequest>();
 	private startingSession: { key: string; ready: (connected: boolean) => void } | undefined;
 	private pendingCloses = new Map<string, PendingSessionClose>();
@@ -287,7 +290,7 @@ export class Hub {
 
 	constructor(options: HubOptions) {
 		this.options = options;
-		this.terminal = new ScratchTerminal(options.terminalTransport ?? tmuxTerminal, (browser, message) => this.sendTerminal(browser, message));
+		this.terminal = new TerminalViews(options.terminalTransport ?? tmuxTerminal, (browser, message) => this.sendTerminal(browser, message));
 		const basePath = options.config.server.basePath;
 		this.mountRoot = basePath === "/" ? "/" : `${basePath}/`;
 		// Keep existing root sessions compatible. A legacy root cookie also
@@ -1234,7 +1237,7 @@ export class Hub {
 			const status = isRecord(message.status) ? (message.status as AgentStatus) : {};
 			const scratch = message.ephemeral === true && message.scratch === true && basename(message.cwd) === message.sessionId && isScratchId(message.sessionId);
 			this.bridgeKeys.set(ws, message.sessionId);
-			this.live.set(message.sessionId, {
+			const live: LiveAgent = {
 				ws,
 				status,
 				cwd: message.cwd,
@@ -1244,7 +1247,19 @@ export class Hub {
 				...(scratch ? { scratch: true } : {}),
 				...(status.busy ? {} : { idleSince: now }),
 				alive: true,
-			});
+			};
+			this.live.set(message.sessionId, live);
+			const hint = message.ephemeral === true ? parseTmuxHint(message.tmux) : undefined;
+			if (hint) {
+				const key = message.sessionId;
+				const tmuxPath = this.terminalTmuxPath();
+				const current = () => !this.stopped && this.live.get(key) === live && ws.readyState === WebSocket.OPEN && this.terminalTmuxPath() === tmuxPath;
+				void resolveTmuxPane(hint, live.pid, tmuxPath, current).then((pane) => {
+					if (!current()) return;
+					live.tmux = { pane, tmuxPath };
+					this.scheduleAgents();
+				}).catch(() => undefined); // No local socket paths or process information sent to the browser.
+			}
 			const reg = this.registry.get(message.sessionId);
 			if (reg) {
 				this.store.rememberAgent(message.sessionId, {
@@ -1576,12 +1591,14 @@ export class Hub {
 				: "The Pi session couldn't accept a shutdown request.");
 	}
 
-	// ── Scratch terminal ──────────────────────────────────────────────────────
+	// ── Pi terminals ─────────────────────────────────────────────────────────
 
 	private terminalCandidate(user: string, key: string): LiveAgent | undefined {
-		if (this.stopped || (this.options.registry && !this.registryHealthy) || !isScratchId(key) || this.sessionClosing(key) || !this.canChat(user, key)) return undefined;
+		if (this.stopped || (this.options.registry && !this.registryHealthy) || this.sessionClosing(key) || !this.canChat(user, key)) return undefined;
 		const agent = this.activeAgent(key);
-		return agent?.scratch && agent.ws.readyState === WebSocket.OPEN && Number.isSafeInteger(agent.pid) && agent.pid > 1 ? agent : undefined;
+		if (!agent || agent.ws.readyState !== WebSocket.OPEN || !Number.isSafeInteger(agent.pid) || agent.pid <= 1) return undefined;
+		if (agent.tmux?.tmuxPath === this.terminalTmuxPath() || (agent.scratch && isScratchId(key))) return agent;
+		return undefined;
 	}
 
 	private terminalTmuxPath(): string {
@@ -1596,7 +1613,7 @@ export class Hub {
 
 	private handleTerminal(browser: BrowserConn, request: TerminalRequest): void {
 		const { agentKey, requestId } = request;
-		if (!isScratchId(agentKey) || typeof requestId !== "string" || !/^[\w-]{1,80}$/.test(requestId)) return;
+		if (!isValidAgentKey(agentKey) || typeof requestId !== "string" || !/^[\w-]{1,80}$/.test(requestId)) return;
 		if (request.type !== "terminalOpen") return this.terminal.handle(browser, request);
 		if (!this.terminal.admitOpen(browser)) return;
 		const agent = browser.openKey === agentKey ? this.terminalCandidate(browser.user.id, agentKey) : undefined;
@@ -1605,7 +1622,9 @@ export class Hub {
 		const tmuxPath = this.terminalTmuxPath();
 		const allowed = () => this.browserAuthenticated(browser) && browser.openKey === agentKey &&
 			this.terminalCandidate(browser.user.id, agentKey) === agent && tmuxPath === this.terminalTmuxPath();
-		if (!this.terminal.open(browser, browser.user.id, { agentKey, pid: agent.pid, tmuxPath, socket: join(this.options.paths.state, "sessions.tmux") }, requestId, allowed)) {
+		const verified = agent.tmux?.tmuxPath === tmuxPath ? agent.tmux.pane : undefined;
+		const socket = verified?.socket ?? join(this.options.paths.state, "sessions.tmux");
+		if (!this.terminal.open(browser, browser.user.id, { agentKey, pid: agent.pid, tmuxPath, socket, ...(verified ? { verified } : {}) }, requestId, allowed)) {
 			failed("Too many terminals are open. Try again after another terminal is closed.");
 		}
 	}

@@ -122,16 +122,17 @@
     </div>
   </main>
 
-  <section class="terminal" id="terminal-panel" aria-label="Scratch terminal" hidden>
+  <section class="terminal" id="terminal-panel" aria-label="Pi terminal" aria-describedby="terminal-scope" hidden>
+    <p id="terminal-scope">Chat access lets you view unredacted snapshots of the current Pi screen and take keyboard control. No scrollback.</p>
     <div class="terminal-toolbar">
       <p id="terminal-status" role="status"></p>
       <button class="session-action" id="terminal-attach" type="button">Attach terminal</button>
       <button class="session-action" id="terminal-control" type="button" hidden>Take keyboard</button>
       <button class="session-action" id="terminal-detach" type="button" hidden>Detach terminal</button>
     </div>
-    <pre class="terminal-screen" id="terminal-screen" tabindex="0" aria-label="Scratch terminal screen" aria-describedby="terminal-help" hidden></pre>
+    <pre class="terminal-screen" id="terminal-screen" tabindex="0" aria-label="Current Pi screen" aria-describedby="terminal-help" hidden></pre>
     <div class="terminal-keys" id="terminal-keys" hidden>
-      <p id="terminal-help">With keyboard control, focus the screen to type. Tab moves focus; the Tab button sends it to Scratch.</p>
+      <p id="terminal-help">With keyboard control, focus the screen to type. Tab moves focus; the Tab button sends Tab to Pi.</p>
       <div class="terminal-keypad" role="group" aria-label="Terminal keypad">
         <button class="session-action" type="button" data-terminal-key="Up">Up</button>
         <button class="session-action" type="button" data-terminal-key="Down">Down</button>

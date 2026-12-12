@@ -18,6 +18,7 @@ import { STATUS_ITEMS_MAX } from "../protocol.ts";
 import { MAX_MODEL_OPTIONS, parseModelPreset } from "../model-picker.ts";
 import { TaskReader, taskFileCandidates } from "./tasks.ts";
 import type { AgentStatus, ModelReply, ModelRequest, PromptFromWeb, SessionCloseReply, StatusItem, TaskItem } from "../protocol.ts";
+import { tmuxHint } from "../tmux.ts";
 import { BridgeClient } from "./client.ts";
 import { createModelCatalogRefresher } from "./model-catalog.ts";
 import { currentPreset, modelOption, modelRef, pickerModels, thinkingLevels } from "./model-options.ts";
@@ -526,12 +527,14 @@ export default function piTeamConsole(pi: ExtensionAPI): void {
 		epoch++;
 		subscribeBus();
 		const interactive = ctx.mode === "tui" || ctx.mode === "rpc";
+		const tmux = ctx.mode === "tui" && process.stdin.isTTY && process.stdout.isTTY ? tmuxHint(process.env) : undefined;
 		client = new BridgeClient({
 			socketPath: consolePaths(consoleDir()).socket,
 			sessionId,
 			cwd: ctx.cwd ?? process.cwd(),
 			status: currentStatus,
 			...(interactive ? { ephemeral: true } : {}),
+			...(tmux ? { tmux } : {}),
 			// Child Pi processes can inherit the environment; only the launch ID qualifies.
 			...(interactive && process.env.PI_TEAM_CONSOLE_SCRATCH_ID === sessionId ? { scratch: true } : {}),
 			onPrompt: (prompt) => handlePrompt(prompt),

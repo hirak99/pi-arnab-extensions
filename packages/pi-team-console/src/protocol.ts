@@ -10,6 +10,7 @@
  */
 
 import type { ModelOption, ModelPreset } from "./model-picker.ts";
+import type { TmuxHint } from "./tmux.ts";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -273,7 +274,7 @@ export interface AgentSummary {
 	/** The hub launched this ephemeral session in a built-in Scratch workspace. */
 	scratch?: true;
 	canCloseSession?: true;
-	/** The viewer can open the connected Scratch terminal with their existing chat access. */
+	/** The viewer can open the connected tmux terminal with their existing chat access. */
 	terminal?: true;
 	state: AgentState;
 	/** True while the bridge is connected, i.e. the chat can reach the agent. */
@@ -348,6 +349,8 @@ export type BridgeToHub =
 			ephemeral?: true;
 			/** This exact session was launched in a built-in Scratch workspace. */
 			scratch?: true;
+			/** Root TUI's tmux hint, verified by the hub before use. */
+			tmux?: TmuxHint;
 	  }
 	| { type: "status"; status: AgentStatus }
 	| { type: "message"; role: "user" | "assistant" | "note"; text: string; author?: MessageAuthor; body?: string }

@@ -1,4 +1,4 @@
-// Scratch's browser terminal is a plain-text mirror, not a shell or a terminal emulator.
+// The browser terminal shows plain-text Pi screen snapshots, not a shell or terminal emulator.
 const KEYS = new Set(["Up", "Down", "Left", "Right", "Enter", "Escape", "Tab", "Backspace"]);
 const ARROWS = new Map([["ArrowUp", "Up"], ["ArrowDown", "Down"], ["ArrowLeft", "Left"], ["ArrowRight", "Right"]]);
 const encoder = new TextEncoder();
@@ -175,7 +175,7 @@ export function createTerminal(send) {
 		control.setAttribute("aria-disabled", String(!state.canTake && !state.canInput && a?.pending !== "take"));
 		const statusText = !a ? "No terminal view attached." : !open ? "Attaching terminal view…" :
 			a.pending === "take" ? "Waiting for keyboard control…" : a.pending === "release" ? "Releasing keyboard…" :
-				state.canInput ? "You control the keyboard." : a.control === "busy" ? "Read-only: someone else controls the keyboard." : "Read-only mirror.";
+				state.canInput ? "You control the keyboard." : a.control === "busy" ? "Read-only: someone else controls the keyboard." : "Read-only screen snapshot.";
 		const label = state.notice && open ? `${state.notice} ${statusText}` : state.notice || statusText;
 		if (status.textContent !== label) status.textContent = label;
 		screen.hidden = !open;

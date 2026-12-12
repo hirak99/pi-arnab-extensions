@@ -167,9 +167,11 @@ By default every user may read and chat with every team agent. The optional
   are refused.
 - `view`: read the chat, the board and the status chips; bookmark, pin, mute and
   dismiss reviews for themselves. No sending, `/stop` or other commands, replying
-  to a card, highlighting or renaming (those change what everyone sees).
+  to a card, highlighting or renaming (those change what everyone sees). No
+  terminal access.
 - `chat`: everything above, plus sending prompts and commands, replying to cards,
-  highlighting and renaming.
+  highlighting and renaming. For eligible sessions, this also grants access to
+  [view and control the unredacted Pi terminal](#use-the-pi-terminal).
 
 ```json
 {
@@ -534,27 +536,36 @@ with an updated bridge and no active jobs, watches, subagents, or UI prompt.
 There is no forced kill. Closing preserves the chat under normal ephemeral
 retention. A currently registered session must be closed outside these controls.
 
-## Use the Scratch terminal
+## Use the Pi terminal
 
-Open **Terminal** on a connected Scratch session to mirror its current Pi screen.
-On a phone, use the arrow, Enter, Esc, Tab, and Backspace buttons. Select
-**Take keyboard** first; only one browser tab controls the pane at a time.
-On desktop, focus the terminal before using the keyboard. Tab moves browser
-focus; use the keypad's Tab button to send Tab to Pi. Use the text field for
-longer input or a phone keyboard. Release control when done; it also expires
-after 90 seconds without input.
+Open **Terminal** on a connected Pi TUI session to see plain-text snapshots of
+its current screen. Scratch sessions still work. Other registered or unregistered
+sessions must run in tmux on the hub's Linux host under the same OS user as the
+hub. Pi can run directly in the pane or as a shell job that owns the foreground
+process group. For scripted launches, `exec pi` avoids leaving a wrapper as the
+foreground group leader. Synchronized panes and copy mode are not supported.
+The hub trusts local processes on its private bridge socket and the tmux server's
+configuration, including hooks. For an older bridge, run `/reload` when Pi is
+idle or restart Pi normally.
 
-Anyone with `chat` access to that Scratch session can see its **unredacted**
-terminal screen and operate its menus, including approving prompts. `view`
-gives no terminal access. There is no separate grant; the start/close allowlist
-only applies to starting and closing sessions. Give `chat` only to users you
-trust with the terminal, not just the chat transcript. Terminal frames are not
-added to chat history or sent as notifications. Revoking access stops further
-frames and queued keystrokes; it cannot undo anything delivered already.
+Anyone with `chat` access to an eligible session can see its **unredacted**
+current screen and take keyboard control, including operating menus and approving
+prompts. No extra permission is needed; the start/close allowlist only applies to
+starting and closing sessions. `view` grants no terminal access. Give `chat` only
+to users you trust with the terminal, not just the chat transcript.
 
-This is a live, plain-text mirror and keypad, not a new shell, terminal
-emulator, or scrollback viewer. It works with the hub's dedicated tmux pane for
-Scratch, not custom launch profiles, external terminals, or offline sessions.
+Select **Take keyboard** to send input; only one browser tab controls the pane at
+a time. On desktop, focus the screen before typing. Tab moves browser focus; use
+the keypad's Tab button to send Tab to Pi. On a phone, use the arrow, Enter, Esc,
+Tab, and Backspace buttons. Use the text field for longer input or a phone keyboard.
+Release control when done; it also expires after 90 seconds without input.
+
+The mirror shows whatever is visible in the pane, including any previous shell
+text still on screen. It is not a new shell, terminal emulator, or scrollback
+viewer. Pi sessions outside tmux, RPC sessions, and offline sessions are not
+supported. Snapshots are not added to chat history or sent as
+notifications. Revoking access stops further snapshots and queued keystrokes; it
+cannot undo anything delivered already.
 
 ## Install as an app, and notifications
 
